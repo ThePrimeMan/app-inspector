@@ -1,6 +1,6 @@
 # App Inspector
 
-An offline app inspector and file organizer for Android 11+, built with Kotlin and Jetpack Compose. Made for a Redmi 15 4G (HyperOS).
+An offline app inspector and file organizer for Android 11+, built with Kotlin and Jetpack Compose. Made for android 11+ phones.
 
 No internet permission, root, Shizuku or analytics.
 

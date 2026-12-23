@@ -1,0 +1,165 @@
+package com.dyary.inspector.ui
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dyary.inspector.MainViewModel
+import com.dyary.inspector.UiState
+import com.dyary.inspector.core.formatBytes
+
+@Composable
+fun InspectorRoot(viewModel: MainViewModel) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val snackbar = remember { SnackbarHostState() }
+    val haptics = LocalHapticFeedback.current
+    val tabState = rememberSaveableStateHolder()
+
+    LaunchedEffect(Unit) {
+        viewModel.messages.collect {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            snackbar.showSnackbar(it)
+        }
+    }
+
+    InspectorTheme(state.theme) {
+        CompositionLocalProvider(LocalSnackbar provides snackbar) {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbar) },
+            bottomBar = {
+                PillBar(tab) {
+                    if (it != tab) {
+                        viewModel.select(emptySet())
+                        tab = it
+                    }
+                }
+            },
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Dashboard(state, viewModel::cycleTheme)
+                if (state.exporting) LinearProgressIndicator(Modifier.fillMaxWidth())
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "tabs",
+                ) { current ->
+                    tabState.SaveableStateProvider(current) {
+                        if (current == 0) AppsScreen(state, viewModel) else FilesScreen(state, viewModel)
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun Dashboard(state: UiState, onTheme: () -> Unit) {
+    val stats = state.stats
+    InfoCard {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Device", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = onTheme) { Text("Theme: ${state.theme.label}") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Meter("RAM free", stats.ramAvailable, stats.ramTotal, Modifier.weight(1f))
+                Meter("Storage free", stats.diskFree, stats.diskTotal, Modifier.weight(1f))
+            }
+            Text(
+                "Live per-app RAM (RSS) is not available to apps without ADB.",
+                Modifier.padding(top = 6.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Meter(title: String, free: Long, total: Long, modifier: Modifier) {
+    val used by animateFloatAsState(if (total > 0) 1f - free.toFloat() / total else 0f, label = "meter")
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.labelMedium)
+        LinearProgressIndicator(progress = { used }, modifier = Modifier.fillMaxWidth())
+        Text("${formatBytes(free)} / ${formatBytes(total)}", style = mono(MaterialTheme.typography.labelSmall))
+    }
+}
+
+@Composable
+private fun PillBar(selected: Int, onSelect: (Int) -> Unit) {
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp), contentAlignment = Alignment.Center) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+            shadowElevation = 6.dp,
+        ) {
+            Row(Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Each view has its own accent so the two kinds of removal never look alike.
+                PillItem("Apps", Icons.Default.Home, selected == 0, MaterialTheme.colorScheme.primaryContainer) { onSelect(0) }
+                PillItem("Files", Icons.AutoMirrored.Filled.List, selected == 1, MaterialTheme.colorScheme.tertiaryContainer) { onSelect(1) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PillItem(label: String, icon: ImageVector, selected: Boolean, accent: Color, onClick: () -> Unit) {
+    val color by animateColorAsState(if (selected) accent else Color.Transparent, label = "pill")
+    Surface(onClick = onClick, shape = CircleShape, color = color) {
+        Row(
+            Modifier.padding(horizontal = 28.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null)
+            Text(label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}

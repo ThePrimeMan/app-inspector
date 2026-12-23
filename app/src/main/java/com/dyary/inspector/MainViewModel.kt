@@ -1,0 +1,198 @@
+package com.dyary.inspector
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.dyary.inspector.core.DuplicateGroup
+import com.dyary.inspector.data.AppEntry
+import com.dyary.inspector.data.AppRepository
+import com.dyary.inspector.data.BundleInstaller
+import com.dyary.inspector.data.CustomGroup
+import com.dyary.inspector.data.DeviceStats
+import com.dyary.inspector.data.FileEntry
+import com.dyary.inspector.data.FileRepository
+import com.dyary.inspector.data.Prefs
+import com.dyary.inspector.data.ThemeMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+
+data class UiState(
+    val stats: DeviceStats,
+    val theme: ThemeMode,
+    val apps: List<AppEntry> = emptyList(),
+    val loadingApps: Boolean = true,
+    val usageAccess: Boolean = false,
+    val files: List<FileEntry> = emptyList(),
+    val scanning: Boolean = false,
+    val filesAccess: Boolean = false,
+    val duplicates: List<DuplicateGroup>? = null,
+    /** Non-null while hashing: fraction done. */
+    val hashing: Float? = null,
+    val selected: Set<String> = emptySet(),
+    val ignored: Set<String> = emptySet(),
+    val pinned: Set<String> = emptySet(),
+    val groups: List<CustomGroup> = emptyList(),
+    val exporting: Boolean = false,
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    val appRepo = AppRepository(application)
+    val fileRepo = FileRepository(application)
+    private val prefs = Prefs(application)
+
+    private val _state = MutableStateFlow(
+        UiState(
+            stats = appRepo.deviceStats(),
+            theme = prefs.theme,
+            ignored = prefs.ignoredFolders,
+            pinned = prefs.pinnedFolders,
+            groups = prefs.customGroups,
+        ),
+    )
+    val state = _state.asStateFlow()
+
+    private val _messages = Channel<String>(Channel.BUFFERED)
+    val messages = _messages.receiveAsFlow()
+
+    private var appsJob: Job? = null
+    private var scanJob: Job? = null
+    private var hashJob: Job? = null
+
+    /** Runs on every resume: permissions and installed apps can change while we are away. */
+    fun refresh() {
+        val access = fileRepo.hasAllFilesAccess()
+        val newlyGranted = access && !_state.value.filesAccess
+        _state.update {
+            it.copy(stats = appRepo.deviceStats(), usageAccess = appRepo.hasUsageAccess(), filesAccess = access)
+        }
+        loadApps()
+        if (newlyGranted) scan()
+    }
+
+    fun loadApps() {
+        appsJob?.cancel()
+        appsJob = viewModelScope.launch {
+            _state.update { it.copy(loadingApps = it.apps.isEmpty()) }
+            attempt("Could not list apps") {
+                val apps = appRepo.loadApps()
+                _state.update { it.copy(apps = apps) }
+            }
+            _state.update { it.copy(loadingApps = false) }
+        }
+    }
+
+    fun scan() {
+        if (!fileRepo.hasAllFilesAccess()) return
+        scanJob?.cancel()
+        hashJob?.cancel()
+        scanJob = viewModelScope.launch {
+            _state.update { it.copy(scanning = true, duplicates = null, hashing = null, selected = emptySet()) }
+            attempt("Scan failed") {
+                val files = fileRepo.scan(_state.value.ignored)
+                _state.update { it.copy(files = files, stats = appRepo.deviceStats()) }
+            }
+            _state.update { it.copy(scanning = false) }
+        }
+    }
+
+    fun findDuplicates() {
+        hashJob?.cancel()
+        hashJob = viewModelScope.launch {
+            _state.update { it.copy(hashing = 0f, duplicates = null, selected = emptySet()) }
+            attempt("Duplicate search failed") {
+                val groups = fileRepo.duplicates(_state.value.files) { done, total ->
+                    _state.update { it.copy(hashing = done / total.toFloat()) }
+                }
+                _state.update { it.copy(duplicates = groups) }
+            }
+            _state.update { it.copy(hashing = null) }
+        }
+    }
+
+    fun closeDuplicates() {
+        hashJob?.cancel()
+        _state.update { it.copy(duplicates = null, hashing = null, selected = emptySet()) }
+    }
+
+    fun toggle(path: String) = _state.update {
+        it.copy(selected = if (path in it.selected) it.selected - path else it.selected + path)
+    }
+
+    fun select(paths: Collection<String>) = _state.update { it.copy(selected = paths.toSet()) }
+
+    fun delete(paths: Set<String>) = viewModelScope.launch {
+        val gone = fileRepo.delete(paths)
+        _state.update { state ->
+            state.copy(
+                files = state.files.filterNot { it.path in gone },
+                duplicates = state.duplicates?.mapNotNull { group ->
+                    group.copy(paths = group.paths - gone).takeIf { it.paths.size > 1 }
+                },
+                selected = state.selected - gone,
+                stats = appRepo.deviceStats(),
+            )
+        }
+        val failed = paths.size - gone.size
+        notify("Deleted ${gone.size} file(s)" + if (failed > 0) ", $failed could not be deleted" else "")
+    }
+
+    fun export(app: AppEntry, tree: Uri) = busy("Export failed") { "Saved ${appRepo.export(app, tree)}" }
+
+    fun exportInventory(apps: List<AppEntry>, json: Boolean) =
+        busy("Export failed") { "Saved Downloads/${appRepo.exportInventory(apps, json)}" }
+
+    fun installBundle(path: String) = busy("Install failed") {
+        BundleInstaller.install(getApplication(), File(path))
+        "Waiting for the system installer"
+    }
+
+    private fun busy(failure: String, block: suspend () -> String) = viewModelScope.launch {
+        _state.update { it.copy(exporting = true) }
+        attempt(failure) { notify(block()) }
+        _state.update { it.copy(exporting = false) }
+    }
+
+    private suspend fun attempt(failure: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            notify("$failure: ${e.message}")
+        }
+    }
+
+    fun notify(message: String) {
+        _messages.trySend(message)
+    }
+
+    fun cycleTheme() {
+        val next = ThemeMode.entries[(_state.value.theme.ordinal + 1) % ThemeMode.entries.size]
+        prefs.theme = next
+        _state.update { it.copy(theme = next) }
+    }
+
+    fun setIgnored(folders: Set<String>) {
+        prefs.ignoredFolders = folders
+        _state.update { it.copy(ignored = folders) }
+        scan()
+    }
+
+    fun setPinned(folders: Set<String>) {
+        prefs.pinnedFolders = folders
+        _state.update { it.copy(pinned = folders) }
+    }
+
+    fun setGroups(groups: List<CustomGroup>) {
+        prefs.customGroups = groups
+        _state.update { it.copy(groups = prefs.customGroups) }
+    }
+}

@@ -31,8 +31,3 @@ If Usage Access is greyed out: App info > App Inspector > ⋮ > Allow restricted
 - Export copies APKs only, not app data or OBB files.
 - `Android/data`, `Android/obb` and SD cards are not scanned.
 - Live per-app RAM is not available to a normal app.
-
-## Build your own
-Add two repository secrets, then run the **Build APK** workflow:
-- `KEYSTORE_BASE64`: your keystore file, base64 encoded (key alias `release`)
-- `KEYSTORE_PASSWORD`: its password

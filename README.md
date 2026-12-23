@@ -1,8 +1,6 @@
 # App Inspector
 
-An offline app inspector and file organizer for Android 11+, built with Kotlin and Jetpack Compose. Made for android 11+ phones.
-
-No internet permission, root, Shizuku or analytics.
+App Inspector is a lightweight (~2 MB), offline Android 11+ app inspector and file organizer built with Kotlin and Jetpack Compose (GPL-3.0). It requires no internet permission, no root, and no Shizuku, and contains zero analytics. View installed user and system packages, inspect versions, install/update dates, target SDK, 32/64-bit ABI, split APKs, and active/disabled permissions, verify SHA-256 signing certificates before installing APKs, export split APKs (.apks) or package lists (CSV/JSON), and clean up duplicate files across AMOLED, Dark, and Light themes.
 
 ## Features
 - Installed apps: versions, install dates, target SDK, 32/64-bit, split APKs, permissions, signing certificate

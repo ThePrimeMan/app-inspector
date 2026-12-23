@@ -31,3 +31,12 @@ If Usage Access is greyed out: App info > App Inspector > ⋮ > Allow restricted
 - Export copies APKs only, not app data or OBB files.
 - `Android/data`, `Android/obb` and SD cards are not scanned.
 - Live per-app RAM is not available to a normal app.
+- ## Screenshots
+
+| AMOLED | Dark | Light |
+| :---: | :---: | :---: |
+| <img src="screenshots/amoled.jpg" width="220" /> | <img src="screenshots/dark.jpg" width="220" /> | <img src="screenshots/light.jpg" width="220" /> |
+
+| All Packages (462) | App Details & SHA-256 | Permissions Inspector |
+| :---: | :---: | :---: |
+| <img src="screenshots/all-packages.jpg" width="220" /> | <img src="screenshots/app-details.jpg" width="220" /> | <img src="screenshots/app-permissions.jpg" width="220" /> |

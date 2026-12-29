@@ -115,6 +115,9 @@ fun AppsScreen(state: UiState, viewModel: MainViewModel) {
             item { ShimmerList() }
         } else {
             item { Text("${visible.size} packages", style = MaterialTheme.typography.labelMedium) }
+            if (visible.isEmpty()) item {
+                EmptyState(if (query.isBlank()) "No apps to show." else "No apps match your search.")
+            }
             items(visible, key = { it.packageName }) { app ->
                 AppRow(app, viewModel) { openPackage = app.packageName }
             }
@@ -175,7 +178,7 @@ private fun AppSheet(app: AppEntry, state: UiState, viewModel: MainViewModel, on
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree: Uri? ->
         if (tree != null) viewModel.export(app, tree)
     }
-    var showPermissions by remember { mutableStateOf(false) }
+    var showPermissions by rememberSaveable(app.packageName) { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         SheetBody {
@@ -189,7 +192,11 @@ private fun AppSheet(app: AppEntry, state: UiState, viewModel: MainViewModel, on
             // The sheet covers the root snackbar, so progress is shown here too.
             if (state.exporting) Text("Working…", color = MaterialTheme.colorScheme.primary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { folderPicker.launch(null) }, enabled = !state.exporting) { Text("Export APK") }
+                Button(onClick = { try {
+                        folderPicker.launch(null)
+                    } catch (e: ActivityNotFoundException) {
+                        viewModel.notify("No folder picker on this device")
+                    } }, enabled = !state.exporting) { Text("Export APK") }
                 OutlinedButton(onClick = {
                     context.open(
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.packageName}")),
@@ -236,7 +243,7 @@ private fun AppSheet(app: AppEntry, state: UiState, viewModel: MainViewModel, on
             val signers = details?.signers
             if (signers == null) Text("Reading…") else signers.forEach { CopyPath(it, viewModel, "Copy") }
 
-            var showContents by remember(app.packageName) { mutableStateOf(false) }
+            var showContents by rememberSaveable(app.packageName) { mutableStateOf(false) }
             TextButton(onClick = { showContents = !showContents }) {
                 Text(if (showContents) "Hide APK details" else "Show manifest and splits")
             }

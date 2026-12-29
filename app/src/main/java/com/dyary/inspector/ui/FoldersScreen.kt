@@ -1,10 +1,5 @@
 package com.dyary.inspector.ui
 
-import android.content.ClipData
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -58,7 +53,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dyary.inspector.FolderController
@@ -74,9 +68,6 @@ import com.dyary.inspector.data.StoragePermission
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-
-/** Share sheets fail with very large selections. */
-private const val SHARE_LIMIT = 100
 
 private class TreeRow(val item: FolderItem?, val depth: Int, val key: String, val message: String = "")
 
@@ -100,11 +91,6 @@ private fun treeRows(state: FolderState): List<TreeRow> {
     return rows
 }
 
-private sealed interface Prompt {
-    data object NewFolder : Prompt
-    data class Rename(val path: String) : Prompt
-}
-
 @Composable
 fun FoldersScreen(state: UiState, viewModel: MainViewModel) {
     val context = LocalContext.current
@@ -112,9 +98,15 @@ fun FoldersScreen(state: UiState, viewModel: MainViewModel) {
     val tree by folders.state.collectAsStateWithLifecycle()
     val job by viewModel.jobs.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
-    var prompt by remember { mutableStateOf<Prompt?>(null) }
+    // Null: no dialog. Empty: new folder. Otherwise the path being renamed.
+    var prompt by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<Set<String>?>(null) }
     var detailsPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var inspectNow by rememberSaveable { mutableStateOf(false) }
+    fun details(path: String, inspect: Boolean = false) {
+        inspectNow = inspect
+        detailsPath = path
+    }
     val rows = remember(tree.directory, tree.listings, tree.expanded) { treeRows(tree) }
     val items = remember(rows) { rows.mapNotNull { it.item }.associateBy { it.path } }
 
@@ -142,14 +134,14 @@ fun FoldersScreen(state: UiState, viewModel: MainViewModel) {
             tree.selected.isNotEmpty() -> folders.toggle(item.path)
             item.isDirectory -> folders.open(item.path)
             isTextFileName(item.name) -> folders.edit(item.path)
-            item.extension in setOf("apk", "apks", "xapk", "apkm", "zip") -> detailsPath = item.path
+            isArchiveName(item.name) -> details(item.path)
             else -> context.openFile(item.path, viewModel::notify)
         }
     }
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (tree.selected.isNotEmpty()) SelectionBar(tree, items, folders, viewModel,
-            onRename = { prompt = Prompt.Rename(it) }, onDelete = { confirmDelete = tree.selected })
+            onRename = { prompt = it }, onDelete = { confirmDelete = tree.selected })
         tree.busy?.let { busy ->
             InfoCard(highlighted = true) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
@@ -181,7 +173,7 @@ fun FoldersScreen(state: UiState, viewModel: MainViewModel) {
             item { QuickJumps(tree.directory, state, viewModel) }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { prompt = Prompt.NewFolder }, enabled = tree.busy == null) { Text("New folder") }
+                    TextButton(onClick = { prompt = "" }, enabled = tree.busy == null) { Text("New folder") }
                     Spacer(Modifier.weight(1f))
                     Text("${tree.listings[tree.directory]?.size ?: 0} items", style = MaterialTheme.typography.labelMedium)
                     TextButton(onClick = folders::refresh) { Text("Refresh") }
@@ -207,9 +199,10 @@ fun FoldersScreen(state: UiState, viewModel: MainViewModel) {
                                 folders.toggle(item.path)
                             }
                         },
-                        onRename = { prompt = Prompt.Rename(item.path) },
+                        onRename = { prompt = item.path },
                         onDelete = { confirmDelete = setOf(item.path) },
-                        onDetails = { detailsPath = item.path },
+                        onDetails = { details(item.path) },
+                        onInspect = { details(item.path, inspect = true) },
                         notify = viewModel::notify,
                     )
                 }
@@ -218,14 +211,15 @@ fun FoldersScreen(state: UiState, viewModel: MainViewModel) {
     }
 
     detailsPath?.let { path ->
-        DetailsSheet(path, state, viewModel, onDelete = { confirmDelete = setOf(path) }) { detailsPath = null }
+        DetailsSheet(path, inspectNow, state, viewModel, onDelete = { confirmDelete = setOf(path) }) { detailsPath = null }
     }
 
-    when (val current = prompt) {
-        Prompt.NewFolder -> NameDialog("New folder", "", "Create", folders::newFolder) { prompt = null }
-        is Prompt.Rename -> NameDialog("Rename", File(current.path).name, "Rename",
-            { folders.rename(current.path, it) }) { prompt = null }
-        null -> Unit
+    prompt?.let { current ->
+        if (current.isEmpty()) {
+            NameDialog("New folder", "", "Create", folders::newFolder) { prompt = null }
+        } else {
+            NameDialog("Rename", File(current).name, "Rename", { folders.rename(current, it) }) { prompt = null }
+        }
     }
 
     confirmDelete?.let { paths ->
@@ -352,6 +346,7 @@ private fun ItemRow(
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onDetails: () -> Unit,
+    onInspect: () -> Unit,
     notify: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -401,6 +396,7 @@ private fun ItemRow(
                             if (item.isDirectory) {
                                 entry("Open") { folders.open(item.path) }
                             } else {
+                                if (isArchiveName(item.name)) entry("Inspect") { onInspect() }
                                 entry("Open with…") { context.openFile(item.path, notify, choose = true) }
                                 entry("View / edit as text") { folders.edit(item.path) }
                                 entry("Share") { context.share(listOf(item.path), notify) }
@@ -425,6 +421,7 @@ private fun ItemRow(
 @Composable
 private fun DetailsSheet(
     path: String,
+    inspectNow: Boolean,
     state: UiState,
     viewModel: MainViewModel,
     onDelete: () -> Unit,
@@ -434,7 +431,8 @@ private fun DetailsSheet(
     val file = remember(path) { File(path) }
     if (!file.exists()) return
     val isFile = file.isFile
-    val zip by produceState(false, path) { value = withContext(Dispatchers.IO) { isFile && isZip(file) } }
+    // Null until the content has been checked.
+    val zip by produceState<Boolean?>(null, path) { value = withContext(Dispatchers.IO) { isFile && isZip(file) } }
     val singleApk by produceState<Boolean?>(null, path) {
         value = isFile && viewModel.inspector.isSingleApk(file)
     }
@@ -451,7 +449,10 @@ private fun DetailsSheet(
                     TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                 }
             }
-            if (zip) {
+            if (zip == false && isFile && isArchiveName(file.name)) {
+                Text("Not a readable APK or archive.", color = MaterialTheme.colorScheme.error)
+            }
+            if (zip == true) {
                 Button(
                     onClick = {
                         viewModel.folders.extractAll(listOf(path))
@@ -459,7 +460,7 @@ private fun DetailsSheet(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Extract All") }
-                singleApk?.let { InspectionSection(remember(path) { listOf(file) }, it, state, viewModel) }
+                singleApk?.let { InspectionSection(remember(path) { listOf(file) }, it || inspectNow, state, viewModel) }
             }
         }
     }
@@ -495,53 +496,4 @@ private fun NameDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
-}
-
-private fun Context.sharedUri(path: String): Uri =
-    FileProvider.getUriForFile(this, "$packageName.files", File(path))
-
-private fun mimeType(path: String): String {
-    val extension = File(path).extension.lowercase()
-    return when {
-        extension == "apk" -> "application/vnd.android.package-archive"
-        else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
-            ?: if (isTextFileName(path)) "text/plain" else "*/*"
-    }
-}
-
-/** Hands the file to another app. */
-private fun Context.openFile(path: String, notify: (String) -> Unit, choose: Boolean = false) {
-    val view = try {
-        Intent(Intent.ACTION_VIEW).setDataAndType(sharedUri(path), mimeType(path))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    } catch (e: IllegalArgumentException) {
-        notify("This file cannot be shared with other apps")
-        return
-    }
-    open(if (choose) Intent.createChooser(view, "Open with") else view, notify)
-}
-
-private fun Context.share(paths: List<String>, notify: (String) -> Unit) {
-    if (paths.isEmpty()) return
-    if (paths.size > SHARE_LIMIT) {
-        notify("Share at most $SHARE_LIMIT files at a time")
-        return
-    }
-    val uris = try {
-        ArrayList(paths.map { sharedUri(it) })
-    } catch (e: IllegalArgumentException) {
-        notify("One of these files cannot be shared")
-        return
-    }
-    val send = if (uris.size == 1) {
-        Intent(Intent.ACTION_SEND).setType(mimeType(paths[0])).putExtra(Intent.EXTRA_STREAM, uris[0])
-    } else {
-        Intent(Intent.ACTION_SEND_MULTIPLE).setType(paths.map { mimeType(it) }.distinct().singleOrNull() ?: "*/*")
-            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-    }
-    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    send.clipData = ClipData.newRawUri("files", uris[0]).apply {
-        uris.drop(1).forEach { addItem(ClipData.Item(it)) }
-    }
-    open(Intent.createChooser(send, "Share"), notify)
 }

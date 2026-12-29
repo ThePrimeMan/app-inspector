@@ -40,30 +40,48 @@ class ExtractionService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        Jobs.recover(this)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CANCEL) {
             stopWork("Cancelled. Finished files were kept.")
             return START_NOT_STICKY
         }
         // Must happen for every startForegroundService call.
-        ServiceCompat.startForeground(
-            this, NOTIFICATION_ID, notification("Starting…", null), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-        )
+        val requested = intent?.getStringArrayListExtra(EXTRA_IDS).orEmpty().distinct()
+        try {
+            ServiceCompat.startForeground(
+                this, NOTIFICATION_ID, notification("Starting…", null), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } catch (e: RuntimeException) {
+            // Android can refuse, for example when the daily time limit is used up.
+            val errors = Jobs.errors(this)
+            errors.putAll(requested, "Android did not allow the extraction to start")
+            Jobs.publishFailures(errors)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val active = worker?.isActive == true
-        intent?.getStringArrayListExtra(EXTRA_IDS).orEmpty()
-            .filter { it !in queue && !(active && it == current) }
-            .forEach { queue.addLast(it) }
+        val added = requested.filter { it !in queue && !(active && it == current) }
+        added.forEach { queue.addLast(it) }
+        Jobs.pending(this).putAll(added, "")
         if (active) Jobs.update { it.copy(queued = queue.size) } else worker = scope.launch { drain() }
         return START_NOT_STICKY
     }
 
     /** Android 15 limits how long this kind of service may run. */
     override fun onTimeout(startId: Int, fgsType: Int) {
+        Jobs.markInterrupted(this)
         stopWork("Stopped by Android's time limit. Run Extract All again to continue.")
     }
 
     override fun onDestroy() {
         scope.cancel()
+        // Anything still pending was neither finished nor cancelled by the user.
+        Jobs.markInterrupted(this)
         Jobs.update { it.copy(running = false, queued = 0) }
         super.onDestroy()
     }
@@ -72,6 +90,7 @@ class ExtractionService : Service() {
         worker?.cancel()
         worker = null
         queue.clear()
+        Jobs.pending(this).clear()
         Jobs.update { it.copy(running = false, queued = 0, summary = summary) }
         finish()
     }
@@ -106,6 +125,7 @@ class ExtractionService : Service() {
                 failed++
                 errors.put(id, result.errors.joinToString("\n"))
             }
+            Jobs.pending(this).remove(listOf(id))
             Jobs.publishFailures(errors)
         }
         val summary = "Saved $folders folder(s) to Export/" + if (failed > 0) ", $failed item(s) had errors" else ""

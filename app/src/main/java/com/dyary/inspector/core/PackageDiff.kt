@@ -51,6 +51,9 @@ fun describePackages(apks: List<FoundApk>, deviceSdk: Int): List<PackageFile> =
         } catch (e: java.io.IOException) {
             problems += "$what: ${e.message}"
             null
+        } catch (e: IllegalArgumentException) {
+            problems += "$what: ${e.message}"
+            null
         }
 
         val base = group.firstOrNull { it.info.split == null }

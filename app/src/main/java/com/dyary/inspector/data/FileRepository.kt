@@ -56,8 +56,17 @@ class FileRepository(private val context: Context, private val cache: ScanCache)
     suspend fun duplicates(files: List<FileEntry>, onProgress: (Int, Int) -> Unit): List<DuplicateGroup> =
         withContext(Dispatchers.IO) {
             val job = currentCoroutineContext()
+            var saved = System.nanoTime()
+            val progress = { done: Int, total: Int ->
+                // Finished hashes survive if the process is killed part-way.
+                if (System.nanoTime() - saved > 10_000_000_000L) {
+                    cache.save()
+                    saved = System.nanoTime()
+                }
+                onProgress(done, total)
+            }
             try {
-                findDuplicates(files.map { it.path to it.size }, onProgress, { job.ensureActive() }, cache::hash)
+                findDuplicates(files.map { it.path to it.size }, progress, { job.ensureActive() }, cache::hash)
             } finally {
                 cache.save()
             }

@@ -256,8 +256,10 @@ class FolderOps(
     }
 
     /** Returns true if anything had to be written somewhere other than [destination]. */
-    private fun copyEntry(source: File, destination: File): Boolean {
+    private fun copyEntry(source: File, destination: File, depth: Int = 0): Boolean {
         checkCancelled()
+        // Guards the call stack against absurdly deep trees.
+        if (depth > MAX_DEPTH) throw IOException("Folders are nested too deeply")
         if (isLink(source)) {
             errors += "${source.name}: links are not copied"
             return false
@@ -275,7 +277,7 @@ class FolderOps(
             else if (children.isEmpty()) errors += "${source.name}: the folder could not be created"
             var diverted = false
             for (child in children) {
-                guarded(child.name) { if (copyEntry(child, folder)) diverted = true }
+                guarded(child.name) { if (copyEntry(child, folder, depth + 1)) diverted = true }
             }
             return diverted
         }
@@ -303,8 +305,12 @@ class FolderOps(
         return result.usedFallback
     }
 
-    private fun deleteTree(file: File): Boolean {
+    private fun deleteTree(file: File, depth: Int = 0): Boolean {
         checkCancelled()
+        if (depth > MAX_DEPTH) {
+            errors += "${file.name}: nested too deeply, so it was not deleted"
+            return false
+        }
         var complete = true
         if (!isLink(file) && file.isDirectory) {
             val children = file.listFiles()
@@ -312,7 +318,7 @@ class FolderOps(
                 errors += "${file.name}: cannot be read, so it was not deleted"
                 return false
             }
-            for (child in children) if (!deleteTree(child)) complete = false
+            for (child in children) if (!deleteTree(child, depth + 1)) complete = false
         }
         if (!complete) return false
         return try {
@@ -348,6 +354,8 @@ class FolderOps(
     }
 
     companion object {
+        private const val MAX_DEPTH = 256
+
         /** Why [name] cannot be used on shared storage, or null if it can. */
         fun nameProblem(name: String): String? = when {
             name.isBlank() -> "Enter a name"

@@ -32,6 +32,7 @@ fun startsWithZipMagic(input: InputStream): Boolean {
 private const val MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 private const val MAX_ELEMENTS = 100_000
 private const val MAX_DEPTH = 64
+private const val MAX_STRING_BYTES = 2L * MAX_MANIFEST_BYTES
 
 /** Attribute names by framework resource id, which survives when the name strings are stripped. */
 private val KNOWN_ATTRIBUTES = mapOf(
@@ -171,6 +172,13 @@ private fun stringPool(data: ByteBuffer, chunk: Int): List<String> {
     fun byte(at: Int) = data.get(at).toInt() and 0xFF
     fun short(at: Int) = data.getShort(at).toInt() and 0xFFFF
 
+    var decoded = 0L
+    // Offsets may all point at the same long string, so the total is limited as well.
+    fun charge(length: Int) {
+        decoded += length
+        if (decoded > MAX_STRING_BYTES) throw IOException("String table is too large")
+    }
+
     return List(count) { index ->
         var at = start + data.getInt(chunk + header + index * 4)
         if (utf8) {
@@ -178,6 +186,7 @@ private fun stringPool(data: ByteBuffer, chunk: Int): List<String> {
             var length = byte(at++)
             if (length and 0x80 != 0) length = ((length and 0x7F) shl 8) or byte(at++)
             if (length > data.capacity() - at) throw IOException("Damaged string table")
+            charge(length)
             String(data.array(), at, length, Charsets.UTF_8)
         } else {
             var length = short(at)
@@ -187,6 +196,7 @@ private fun stringPool(data: ByteBuffer, chunk: Int): List<String> {
                 at += 2
             }
             if (length < 0 || length > (data.capacity() - at) / 2) throw IOException("Damaged string table")
+            charge(length * 2)
             String(data.array(), at, length * 2, Charsets.UTF_16LE)
         }
     }

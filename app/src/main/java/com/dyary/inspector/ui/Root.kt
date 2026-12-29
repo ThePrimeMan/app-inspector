@@ -16,9 +16,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -47,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
@@ -86,7 +97,10 @@ fun InspectorRoot(viewModel: MainViewModel) {
         CompositionLocalProvider(LocalSnackbar provides snackbar) {
         val folderState by viewModel.folders.state.collectAsStateWithLifecycle()
         Box {
+        // Landscape and split screen: the header shrinks so the lists keep their room.
+        val compact = LocalConfiguration.current.screenHeightDp < 520
         Scaffold(
+            contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
                 PillBar(tab) {
@@ -102,10 +116,12 @@ fun InspectorRoot(viewModel: MainViewModel) {
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Dashboard(state, viewModel::cycleTheme, { viewModel.purgeCache() }, !job.running) {
+                Dashboard(state, compact, viewModel::cycleTheme, { viewModel.purgeCache() }, !job.running) {
                     viewModel.exportDiagnostics()
                 }
-                JobCard(job, viewModel::cancelExtraction, viewModel::retryFailed, viewModel::clearFailures)
+                Box(if (compact) Modifier.heightIn(max = 110.dp).verticalScroll(rememberScrollState()) else Modifier) {
+                    JobCard(job, viewModel::cancelExtraction, viewModel::retryFailed, viewModel::clearFailures)
+                }
                 if (state.exporting) LinearProgressIndicator(Modifier.fillMaxWidth())
                 AnimatedContent(
                     targetState = tab,
@@ -132,6 +148,7 @@ fun InspectorRoot(viewModel: MainViewModel) {
 @Composable
 private fun Dashboard(
     state: UiState,
+    compact: Boolean,
     onTheme: () -> Unit,
     onPurge: () -> Unit,
     canPurge: Boolean,
@@ -140,6 +157,14 @@ private fun Dashboard(
     val stats = state.stats
     InfoCard {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            if (compact) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onDiagnostics, enabled = !state.exporting) { Text("Export diagnostics") }
+                    TextButton(onClick = onPurge, enabled = canPurge) { Text("Purge · ${formatBytes(state.cacheBytes)}") }
+                    TextButton(onClick = onTheme) { Text("Theme: ${state.theme.label}") }
+                }
+                return@Column
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Device", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 TextButton(onClick = onPurge, enabled = canPurge) { Text("Purge · ${formatBytes(state.cacheBytes)}") }
@@ -172,7 +197,9 @@ private fun Meter(title: String, free: Long, total: Long, modifier: Modifier) {
 
 @Composable
 private fun PillBar(selected: Int, onSelect: (Int) -> Unit) {
-    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp), contentAlignment = Alignment.Center) {
+    val insets = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
+        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+    Box(Modifier.fillMaxWidth().windowInsetsPadding(insets).padding(8.dp), contentAlignment = Alignment.Center) {
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,

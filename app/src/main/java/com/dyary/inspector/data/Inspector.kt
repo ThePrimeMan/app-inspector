@@ -32,6 +32,8 @@ class Inspector(private val context: Context, private val policy: StoragePolicy)
             false
         } catch (e: IllegalArgumentException) {
             false
+        } catch (e: SecurityException) {
+            false
         }
     }
 
@@ -55,6 +57,10 @@ class Inspector(private val context: Context, private val policy: StoragePolicy)
                 Inspection(emptyList(), listOf(e.message ?: "Cannot read this file"))
             } catch (e: SecurityException) {
                 Inspection(emptyList(), listOf("Android blocked reading this file"))
+            } catch (e: IllegalArgumentException) {
+                Inspection(emptyList(), listOf("Damaged archive: ${e.message}"))
+            } catch (e: OutOfMemoryError) {
+                Inspection(emptyList(), listOf("This file is too large or damaged to inspect"))
             }
             // Failures such as a full disk may pass, so only clean results are kept.
             if (result.errors.isEmpty()) cache.put(key, result)

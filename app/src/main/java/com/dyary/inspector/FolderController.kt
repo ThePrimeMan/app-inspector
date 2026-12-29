@@ -2,6 +2,7 @@ package com.dyary.inspector
 
 import android.content.Context
 import android.media.MediaScannerConnection
+import androidx.lifecycle.SavedStateHandle
 import com.dyary.inspector.core.FolderItem
 import com.dyary.inspector.core.FolderOps
 import com.dyary.inspector.core.StoragePolicy
@@ -58,9 +59,16 @@ class FolderController(
     private val policy: StoragePolicy,
     private val notify: (String) -> Unit,
     private val onStorageChanged: (relocated: List<Pair<String, String>>) -> Unit,
+    /** Keeps the open folder across process death. */
+    private val saved: SavedStateHandle,
 ) {
     val root: String = policy.root.path
-    private val mutable = MutableStateFlow(FolderState(root))
+    private val mutable = MutableStateFlow(
+        FolderState(
+            directory = saved.get<String>(KEY_DIRECTORY) ?: root,
+            expanded = saved.get<ArrayList<String>>(KEY_EXPANDED)?.toSet().orEmpty(),
+        ),
+    )
     val state = mutable.asStateFlow()
 
     private var loadJob: Job? = null
@@ -78,7 +86,13 @@ class FolderController(
         mutable.update {
             it.copy(directory = File(path).path, expanded = emptySet(), selected = emptySet(), listings = emptyMap())
         }
+        remember()
         refresh()
+    }
+
+    private fun remember() {
+        saved[KEY_DIRECTORY] = state.value.directory
+        saved[KEY_EXPANDED] = ArrayList(state.value.expanded)
     }
 
     fun up() {
@@ -96,6 +110,7 @@ class FolderController(
                 )
             } else s.copy(expanded = s.expanded + path)
         }
+        remember()
         refresh()
     }
 
@@ -104,15 +119,23 @@ class FolderController(
         loadJob = scope.launch {
             mutable.update { it.copy(loading = true) }
             val snapshot = state.value
-            val result = withContext(Dispatchers.IO) {
-                val job = currentCoroutineContext()
-                val ops = FolderOps(policy, checkCancelled = { job.ensureActive() })
-                // The open folder may have been deleted elsewhere.
-                val directory = generateSequence(File(snapshot.directory)) { it.parentFile }
-                    .firstOrNull { it.isDirectory && policy.isAllowed(it) } ?: policy.root
-                val expanded = snapshot.expanded.filter { File(it).isDirectory }.toSet()
-                val listings = (expanded + directory.path).associateWith { ops.list(File(it)) }
-                Triple(directory.path, expanded, listings)
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    val job = currentCoroutineContext()
+                    val ops = FolderOps(policy, checkCancelled = { job.ensureActive() })
+                    // The open folder may have been deleted elsewhere.
+                    val directory = generateSequence(File(snapshot.directory)) { it.parentFile }
+                        .firstOrNull { it.isDirectory && policy.isAllowed(it) } ?: policy.root
+                    val expanded = snapshot.expanded.filter { File(it).isDirectory }.toSet()
+                    val listings = (expanded + directory.path).associateWith { ops.list(File(it)) }
+                    Triple(directory.path, expanded, listings)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mutable.update { it.copy(loading = false) }
+                notify("Could not read this folder: ${e.message}")
+                return@launch
             }
             val (directory, expanded, listings) = result
             val present = listings.values.flatMap { list -> list.orEmpty().map { it.path } }.toSet()
@@ -125,6 +148,7 @@ class FolderController(
                     loading = false,
                 )
             }
+            remember()
         }
     }
 
@@ -207,6 +231,8 @@ class FolderController(
                 failure = e.message
             } catch (e: SecurityException) {
                 failure = "Android blocked this"
+            } catch (e: IllegalArgumentException) {
+                failure = "A file name here cannot be handled"
             } finally {
                 mutable.update { it.copy(busy = null) }
                 ops?.let { report(it, past, failure, cancelled) } ?: failure?.let(notify)
@@ -314,6 +340,11 @@ class FolderController(
                 notify("Save failed: Android blocked it")
             }
         }
+    }
+
+    private companion object {
+        const val KEY_DIRECTORY = "folders.directory"
+        const val KEY_EXPANDED = "folders.expanded"
     }
 
     /** Ignored if the editor has moved on to another file. */

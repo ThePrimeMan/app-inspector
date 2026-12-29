@@ -115,6 +115,14 @@ class ErrorQueue(private val store: File) {
         save()
     }
 
+    /** Adds many items with one write. */
+    @Synchronized
+    fun putAll(ids: Collection<String>, message: String) {
+        if (ids.isEmpty()) return
+        ids.forEach { items[it] = message }
+        save()
+    }
+
     @Synchronized
     fun remove(ids: Collection<String>) {
         if (items.keys.removeAll(ids.toSet())) save()

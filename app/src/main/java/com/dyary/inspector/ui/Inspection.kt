@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,7 +55,7 @@ fun DiffBadge(status: DiffStatus) {
  */
 @Composable
 fun InspectionSection(files: List<File>, automatic: Boolean, state: UiState, viewModel: MainViewModel) {
-    var requested by remember(files) { mutableStateOf(false) }
+    var requested by rememberSaveable(files.joinToString { it.path }) { mutableStateOf(false) }
     if (!automatic && !requested) {
         OutlinedButton(onClick = { requested = true }, modifier = Modifier.fillMaxWidth()) { Text("Inspect contents") }
         return
@@ -70,6 +71,8 @@ fun InspectionSection(files: List<File>, automatic: Boolean, state: UiState, vie
     result.packages.forEach { PackageCard(it, state, viewModel) }
 }
 
+private const val MANIFEST_PAGE = 600
+
 private class Lookup(val installed: InstalledIdentity?)
 
 @Composable
@@ -78,7 +81,7 @@ private fun PackageCard(file: PackageFile, state: UiState, viewModel: MainViewMo
     val lookup by produceState<Lookup?>(null, file.packageName, state.apps) {
         value = withContext(Dispatchers.IO) { Lookup(viewModel.appRepo.installedIdentity(file.packageName)) }
     }
-    var showManifest by remember(file) { mutableStateOf(false) }
+    var showManifest by rememberSaveable(file.packageName, file.versionCode) { mutableStateOf(false) }
     InfoCard {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -111,10 +114,15 @@ private fun PackageCard(file: PackageFile, state: UiState, viewModel: MainViewMo
                     Text(if (showManifest) "Hide manifest" else "Show manifest")
                 }
                 if (showManifest) {
-                    val text = remember(manifest) { manifest.describe() }
+                    val lines = remember(manifest) { manifest.describe().lines() }
+                    // Paged: a very large manifest laid out at once can freeze or crash the sheet.
+                    var limit by remember(manifest) { mutableStateOf(MANIFEST_PAGE) }
                     SelectionContainer {
                         // Chunked: one huge Text stalls the screen.
-                        Column { text.lines().chunked(60).forEach { Text(it.joinToString("\n"), style = mono()) } }
+                        Column { lines.take(limit).chunked(60).forEach { Text(it.joinToString("\n"), style = mono()) } }
+                    }
+                    if (lines.size > limit) {
+                        TextButton(onClick = { limit += MANIFEST_PAGE }) { Text("Show more (${lines.size - limit} lines left)") }
                     }
                 }
             }

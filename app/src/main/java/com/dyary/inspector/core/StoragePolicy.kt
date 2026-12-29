@@ -31,6 +31,12 @@ data class WriteResult(val file: File, val blockedReason: String? = null) {
     val usedFallback: Boolean get() = blockedReason != null
 }
 
+/** Remembers the ".partial" files being written, so a killed process can clean up after itself. */
+interface PartialJournal {
+    fun opened(path: String)
+    fun closed(path: String)
+}
+
 /**
  * The one place that decides which parts of shared storage the app reads and writes.
  * No Android imports, so it can be tested on any JVM. [root] is /storage/emulated/0 on the phone.
@@ -165,10 +171,16 @@ class StoragePolicy(root: File) {
             return destination
         } finally {
             if (!done) partial.delete()
+            if (!partial.exists()) journal?.closed(partial.path)
+            release(destination)
         }
     }
 
-    /** Claims a new, empty ".partial" file; an existing one is never reused or truncated. */
+    /**
+     * Picks a free destination and creates a new, empty ".partial" file for it. An existing partial
+     * file, perhaps left by a killed process or owned by another app, is never reused or truncated
+     * and does not change the destination's name.
+     */
     private fun reserve(target: File, overwrite: Boolean): Pair<File, File> {
         val parent = target.parentFile ?: throw BlockedException("No parent folder for ${target.path}")
         if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
@@ -176,7 +188,24 @@ class StoragePolicy(root: File) {
         }
         for (index in 0..999) {
             val candidate = if (index == 0) target else File(parent, numbered(target.name, index))
-            val partial = File(parent, "${candidate.name}.partial")
+            if (!claim(candidate)) continue
+            var reserved = false
+            try {
+                if (!overwrite && candidate.exists()) continue
+                val partial = createPartial(parent, candidate.name) ?: continue
+                journal?.opened(partial.path)
+                reserved = true
+                return candidate to partial
+            } finally {
+                if (!reserved) release(candidate)
+            }
+        }
+        throw IOException("Too many files named ${target.name}")
+    }
+
+    private fun createPartial(parent: File, name: String): File? {
+        for (attempt in 0..99) {
+            val partial = File(parent, if (attempt == 0) "$name.partial" else "$name.$attempt.partial")
             val created = try {
                 partial.createNewFile()
             } catch (e: IOException) {
@@ -184,16 +213,28 @@ class StoragePolicy(root: File) {
             } catch (e: SecurityException) {
                 throw BlockedException(e.message ?: "Cannot create ${partial.path}", e)
             }
-            if (!created) continue
-            if (overwrite || !candidate.exists()) return candidate to partial
-            partial.delete()
+            if (created) return partial
         }
-        throw IOException("Too many files named ${target.name}")
+        return null
     }
 
     private fun numbered(name: String, index: Int): String {
         val dot = name.lastIndexOf('.')
         return if (dot > 0) "${name.substring(0, dot)} ($index)${name.substring(dot)}" else "$name ($index)"
+    }
+
+    companion object {
+        @Volatile
+        var journal: PartialJournal? = null
+
+        /** Destinations being written by this process, shared by all instances. */
+        private val claimed = HashSet<String>()
+
+        private fun claim(file: File): Boolean = synchronized(claimed) { claimed.add(file.path.lowercase()) }
+
+        private fun release(file: File) {
+            synchronized(claimed) { claimed.remove(file.path.lowercase()) }
+        }
     }
 
     /** Lets [write] sync the file even when the caller closes a wrapper such as ZipOutputStream. */

@@ -1,5 +1,6 @@
 package com.dyary.inspector.ui
 
+import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -60,6 +61,14 @@ fun FolderSettingsSheet(state: UiState, viewModel: MainViewModel, onDismiss: () 
         picked(tree) { viewModel.setPinned(state.pinned + it) }
     }
 
+    fun pick(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (e: ActivityNotFoundException) {
+            viewModel.notify("No folder picker on this device")
+        }
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         SheetBody {
             Text("Ignored folders", style = MaterialTheme.typography.titleMedium)
@@ -67,13 +76,13 @@ fun FolderSettingsSheet(state: UiState, viewModel: MainViewModel, onDismiss: () 
             state.ignored.sorted().forEach { folder ->
                 Removable(folder) { viewModel.setIgnored(state.ignored - folder) }
             }
-            OutlinedButton(onClick = { ignorePicker.launch(null) }) { Text("Add ignored folder") }
+            OutlinedButton(onClick = { pick { ignorePicker.launch(null) } }) { Text("Add ignored folder") }
 
             Text("Pinned folders", style = MaterialTheme.typography.titleMedium)
             state.pinned.sorted().forEach { folder ->
                 Removable(folder) { viewModel.setPinned(state.pinned - folder) }
             }
-            OutlinedButton(onClick = { pinPicker.launch(null) }) { Text("Pin a folder") }
+            OutlinedButton(onClick = { pick { pinPicker.launch(null) } }) { Text("Pin a folder") }
 
             Text("Custom groups", style = MaterialTheme.typography.titleMedium)
             state.groups.forEach { group ->

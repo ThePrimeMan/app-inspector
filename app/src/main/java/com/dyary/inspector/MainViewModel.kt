@@ -3,6 +3,7 @@ package com.dyary.inspector
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.dyary.inspector.core.DiffStatus
 import com.dyary.inspector.core.DuplicateGroup
@@ -55,7 +56,12 @@ data class UiState(
     val cacheBytes: Long = 0,
 )
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel(application: Application, savedState: SavedStateHandle) : AndroidViewModel(application) {
+    init {
+        // First, so nothing writes before leftovers of a killed process are cleared.
+        Jobs.recover(application)
+    }
+
     private val cache = Jobs.cache(application)
     private val errors = Jobs.errors(application)
     val appRepo = AppRepository(application, cache)
@@ -80,7 +86,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val messages = _messages.receiveAsFlow()
 
     /** The Folders tab. */
-    val folders = FolderController(application, viewModelScope, fileRepo.policy, ::notify, ::onStorageChanged)
+    val folders = FolderController(application, viewModelScope, fileRepo.policy, ::notify, ::onStorageChanged, savedState)
 
     private var appsJob: Job? = null
     private var scanJob: Job? = null
@@ -142,7 +148,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun purgeCache() = viewModelScope.launch {
         val purged = withContext(Dispatchers.IO) { Jobs.purge(getApplication()) }
-        notify(if (purged) "Cache purged" else "Wait for the extraction to finish")
+        notify(if (purged) "Cache purged" else "The cache is in use. Try again in a moment.")
         measureCache()
     }
 

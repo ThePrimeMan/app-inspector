@@ -1,11 +1,8 @@
 package com.dyary.inspector.ui
 
-import android.content.ClipData
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -49,7 +46,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import com.dyary.inspector.MainViewModel
 import com.dyary.inspector.UiState
 import com.dyary.inspector.core.Category
@@ -197,6 +193,7 @@ fun FilesScreen(state: UiState, viewModel: MainViewModel) {
                             }) { Text("Select extra copies (keeps the first of each)") }
                         }
                     }
+                    if (groups.isEmpty()) item { EmptyState("No duplicates found.") }
                     groups.forEach { group ->
                         item(key = "header:${group.hash}") {
                             Text("${group.paths.size} × ${formatBytes(group.size)} · SHA-256 ${group.hash.take(12)}…",
@@ -208,6 +205,9 @@ fun FilesScreen(state: UiState, viewModel: MainViewModel) {
                             }
                         }
                     }
+                }
+                visible.isEmpty() -> item {
+                    EmptyState(if (query.isBlank()) "No files here." else "No files match your search.")
                 }
                 else -> {
                     item {
@@ -273,13 +273,6 @@ private fun FileRow(
     }
 }
 
-private fun contentUri(context: Context, file: FileEntry): Uri =
-    FileProvider.getUriForFile(context, "${context.packageName}.files", File(file.path))
-
-private fun mimeOf(file: FileEntry): String =
-    if (file.extension == "apk") "application/vnd.android.package-archive"
-    else MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension) ?: "*/*"
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FileSheet(
@@ -313,11 +306,7 @@ private fun FileSheet(
                 viewModel::notify,
             )
         } else if (file.extension == "apk") {
-            context.open(
-                Intent(Intent.ACTION_VIEW).setDataAndType(contentUri(context, file), mimeOf(file))
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                viewModel::notify,
-            )
+            context.openFile(file.path, viewModel::notify)
         } else {
             viewModel.installBundle(file.path)
         }
@@ -331,21 +320,8 @@ private fun FileSheet(
             Field("Modified", formatDate(file.modified))
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = {
-                    context.open(
-                        Intent(Intent.ACTION_VIEW).setDataAndType(contentUri(context, file), mimeOf(file))
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                        viewModel::notify,
-                    )
-                }) { Text("Open") }
-                OutlinedButton(onClick = {
-                    val uri = contentUri(context, file)
-                    val send = Intent(Intent.ACTION_SEND).setType(mimeOf(file))
-                        .putExtra(Intent.EXTRA_STREAM, uri)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    send.clipData = ClipData.newRawUri(file.name, uri)
-                    context.open(Intent.createChooser(send, "Share"), viewModel::notify)
-                }) { Text("Share") }
+                Button(onClick = { context.openFile(file.path, viewModel::notify) }) { Text("Open") }
+                OutlinedButton(onClick = { context.share(listOf(file.path), viewModel::notify) }) { Text("Share") }
                 OutlinedButton(onClick = onDelete) { Text("Delete file", color = MaterialTheme.colorScheme.error) }
             }
 

@@ -17,6 +17,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.LruCache
 import androidx.core.graphics.drawable.toBitmap
+import com.dyary.inspector.core.ScanCache
 import com.dyary.inspector.core.csv
 import com.dyary.inspector.core.sha256
 import com.dyary.inspector.core.toHex
@@ -32,16 +33,14 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 @Suppress("DEPRECATION")
-class AppRepository(private val context: Context) {
+class AppRepository(private val context: Context, private val cache: ScanCache) {
     private val pm: PackageManager = context.packageManager
-    private val abiCache = ConcurrentHashMap<String, String>()
     private val icons = LruCache<String, Bitmap>(200)
 
     fun deviceStats(): DeviceStats {
@@ -61,27 +60,47 @@ class AppRepository(private val context: Context) {
 
     suspend fun loadApps(): List<AppEntry> = withContext(Dispatchers.IO) {
         val usage = hasUsageAccess()
-        pm.getInstalledPackages(0).mapNotNull { info ->
+        val apps = pm.getInstalledPackages(0).mapNotNull { info ->
             currentCoroutineContext().ensureActive()
-            val app = info.applicationInfo ?: return@mapNotNull null
-            val splits = app.splitSourceDirs?.toList().orEmpty()
-            val paths = listOf(app.sourceDir) + splits
-            AppEntry(
-                packageName = info.packageName,
-                label = app.loadLabel(pm).toString(),
-                versionName = info.versionName ?: "—",
-                versionCode = info.longVersionCode,
-                firstInstallTime = info.firstInstallTime,
-                lastUpdateTime = info.lastUpdateTime,
-                targetSdk = app.targetSdkVersion,
-                abi = abiCache.getOrPut("${info.packageName}:${info.lastUpdateTime}") { abiOf(app, paths) },
-                isSystem = app.flags and ApplicationInfo.FLAG_SYSTEM != 0,
-                sourceDir = app.sourceDir,
-                splitDirs = splits,
-                apkBytes = paths.sumOf { File(it).length() },
-                storage = if (usage) storageOf(app) else null,
-            )
+            entryOf(info, usage)
         }
+        cache.save()
+        apps
+    }
+
+    /** One package, for updates after an install or removal. Null when it is gone. */
+    suspend fun loadApp(packageName: String): AppEntry? = withContext(Dispatchers.IO) {
+        val entry = try {
+            entryOf(pm.getPackageInfo(packageName, 0), hasUsageAccess())
+        } catch (e: PackageManager.NameNotFoundException) {
+            cache.forgetApp(packageName)
+            null
+        }
+        cache.save()
+        entry
+    }
+
+    private fun entryOf(info: PackageInfo, usage: Boolean): AppEntry? {
+        val app = info.applicationInfo ?: return null
+        val splits = app.splitSourceDirs?.toList().orEmpty()
+        val paths = listOf(app.sourceDir) + splits
+        val abi = cache.abi(info.packageName, info.lastUpdateTime)
+            ?: abiOf(app, paths).also { cache.putAbi(info.packageName, info.lastUpdateTime, it) }
+        return AppEntry(
+            packageName = info.packageName,
+            label = app.loadLabel(pm).toString(),
+            versionName = info.versionName ?: "—",
+            versionCode = info.longVersionCode,
+            firstInstallTime = info.firstInstallTime,
+            lastUpdateTime = info.lastUpdateTime,
+            targetSdk = app.targetSdkVersion,
+            abi = abi,
+            isSystem = app.flags and ApplicationInfo.FLAG_SYSTEM != 0,
+            sourceDir = app.sourceDir,
+            splitDirs = splits,
+            apkBytes = paths.sumOf { File(it).length() },
+            storage = if (usage) storageOf(app) else null,
+        )
     }
 
     /**

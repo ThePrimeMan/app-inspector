@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import android.os.Environment
 import com.dyary.inspector.core.DuplicateGroup
+import com.dyary.inspector.core.ScanCache
+import com.dyary.inspector.core.SkipReason
 import com.dyary.inspector.core.StorageIssue
 import com.dyary.inspector.core.StoragePolicy
 import com.dyary.inspector.core.findDuplicates
@@ -13,33 +15,47 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 
-class FileRepository(private val context: Context) {
+class FileRepository(private val context: Context, private val cache: ScanCache) {
     val root: String = Environment.getExternalStorageDirectory().absolutePath
 
     val policy = StoragePolicy(File(root))
 
-    /** Folders the last finished scan could not or would not open. Non-fatal. */
-    @Volatile
-    var scanIssues: List<StorageIssue> = emptyList()
-        private set
 
     fun hasAllFilesAccess(): Boolean = StoragePermission.isGranted()
 
-    suspend fun scan(ignored: Set<String>): List<FileEntry> = withContext(Dispatchers.IO) {
+    /** [issues] receives the folders that could not be opened. */
+    suspend fun scan(
+        ignored: Set<String>,
+        start: String = root,
+        issues: MutableList<StorageIssue> = ArrayList(),
+        onProgress: (Int) -> Unit = {},
+    ): List<FileEntry> = withContext(Dispatchers.IO) {
         val job = currentCoroutineContext()
-        val issues = ArrayList<StorageIssue>()
         val result = ArrayList<FileEntry>()
-        policy.walk(excluded = ignored, onIssue = { issues += it }, checkCancelled = { job.ensureActive() }) { file ->
+        policy.walk(
+            start = File(start),
+            excluded = ignored,
+            onIssue = { if (it.reason == SkipReason.UNREADABLE) issues += it },
+            checkCancelled = { job.ensureActive() },
+        ) { file ->
             result += FileEntry(file.absolutePath, file.name, file.length(), file.lastModified())
+            if (result.size % 200 == 0) onProgress(result.size)
         }
-        scanIssues = issues
+        if (start == root) {
+            cache.prune()
+            cache.save()
+        }
         result
     }
 
     suspend fun duplicates(files: List<FileEntry>, onProgress: (Int, Int) -> Unit): List<DuplicateGroup> =
         withContext(Dispatchers.IO) {
             val job = currentCoroutineContext()
-            findDuplicates(files.map { it.path to it.size }, onProgress) { job.ensureActive() }
+            try {
+                findDuplicates(files.map { it.path to it.size }, onProgress, { job.ensureActive() }, cache::hash)
+            } finally {
+                cache.save()
+            }
         }
 
     /** Returns the paths that are really gone. */

@@ -57,6 +57,7 @@ import com.dyary.inspector.core.formatBytes
 import com.dyary.inspector.core.sortedBy
 import com.dyary.inspector.data.AppDetails
 import com.dyary.inspector.data.AppEntry
+import com.dyary.inspector.data.StoragePermission
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -200,6 +201,18 @@ private fun AppSheet(app: AppEntry, state: UiState, viewModel: MainViewModel, on
                     }) { Text("Uninstall app", color = MaterialTheme.colorScheme.error) }
                 }
             }
+
+            Button(
+                onClick = {
+                    if (StoragePermission.isGranted()) {
+                        viewModel.extract(listOf("app:${app.packageName}"))
+                        onDismiss()
+                    } else if (!StoragePermission.request(context)) {
+                        viewModel.notify("Could not open the All files access screen")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Extract All") }
 
             Field("Version", "${app.versionName} (${app.versionCode})")
             Field("First installed", formatDate(app.firstInstallTime))

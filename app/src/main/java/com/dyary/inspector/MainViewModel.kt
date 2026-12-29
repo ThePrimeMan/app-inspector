@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dyary.inspector.core.DuplicateGroup
+import com.dyary.inspector.core.StorageIssue
 import com.dyary.inspector.data.AppEntry
 import com.dyary.inspector.data.AppRepository
 import com.dyary.inspector.data.BundleInstaller
@@ -12,9 +13,12 @@ import com.dyary.inspector.data.CustomGroup
 import com.dyary.inspector.data.DeviceStats
 import com.dyary.inspector.data.FileEntry
 import com.dyary.inspector.data.FileRepository
+import com.dyary.inspector.data.Jobs
+import com.dyary.inspector.data.PackageEvents
 import com.dyary.inspector.data.Prefs
 import com.dyary.inspector.data.ThemeMode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 data class UiState(
@@ -41,11 +46,17 @@ data class UiState(
     val pinned: Set<String> = emptySet(),
     val groups: List<CustomGroup> = emptyList(),
     val exporting: Boolean = false,
+    /** Files found so far by the running scan. */
+    val scanned: Int = 0,
+    val cacheBytes: Long = 0,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    val appRepo = AppRepository(application)
-    val fileRepo = FileRepository(application)
+    private val cache = Jobs.cache(application)
+    private val errors = Jobs.errors(application)
+    val appRepo = AppRepository(application, cache)
+    val fileRepo = FileRepository(application, cache)
+    val jobs = Jobs.state
     private val prefs = Prefs(application)
 
     private val _state = MutableStateFlow(
@@ -66,6 +77,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var scanJob: Job? = null
     private var hashJob: Job? = null
 
+    private val packageReceiver = PackageEvents.register(application, ::onPackageChanged)
+
+    init {
+        // The cache size changes when a job ends.
+        viewModelScope.launch {
+            var running = false
+            jobs.collect {
+                if (running && !it.running) measureCache()
+                running = it.running
+            }
+        }
+    }
+
+    override fun onCleared() {
+        getApplication<Application>().unregisterReceiver(packageReceiver)
+    }
+
+    private fun onPackageChanged(packageName: String) {
+        // A full load already running may have read the old state, so start it over.
+        if (appsJob?.isActive == true) {
+            loadApps()
+            return
+        }
+        viewModelScope.launch {
+            attempt("Could not update the app list") {
+                val entry = appRepo.loadApp(packageName)
+                _state.update { state ->
+                    state.copy(apps = state.apps.filterNot { it.packageName == packageName } + listOfNotNull(entry))
+                }
+            }
+        }
+    }
+
+    private fun measureCache() = viewModelScope.launch {
+        val bytes = withContext(Dispatchers.IO) { Jobs.cacheBytes(getApplication()) }
+        _state.update { it.copy(cacheBytes = bytes) }
+    }
+
+    fun purgeCache() = viewModelScope.launch {
+        val purged = withContext(Dispatchers.IO) { Jobs.purge(getApplication()) }
+        notify(if (purged) "Cache purged" else "Wait for the extraction to finish")
+        measureCache()
+    }
+
+    fun extract(ids: List<String>) {
+        if (!Jobs.extract(getApplication(), ids)) notify("Android did not allow the extraction to start")
+    }
+
+    fun cancelExtraction() = Jobs.cancel(getApplication())
+
+    fun clearFailures() {
+        errors.clear()
+        Jobs.publishFailures(errors)
+        Jobs.update { it.copy(summary = null) }
+    }
+
+    /** Scans the failed folders and extracts the failed items again, nothing else. */
+    fun retryFailed() {
+        val ids = errors.list().map { it.id }
+        val (folders, items) = ids.partition { it.startsWith("scan:") }
+        if (items.isNotEmpty()) extract(items)
+        if (folders.isEmpty()) return
+        if (!fileRepo.hasAllFilesAccess()) {
+            notify("Grant All files access first")
+            return
+        }
+        viewModelScope.launch {
+            attempt("Re-scan failed") {
+                for (id in folders) {
+                    val issues = ArrayList<StorageIssue>()
+                    val found = fileRepo.scan(_state.value.ignored, id.removePrefix("scan:"), issues)
+                    errors.remove(listOf(id))
+                    record(issues)
+                    _state.update { state ->
+                        state.copy(files = (state.files + found).distinctBy { it.path })
+                    }
+                }
+                notify("Re-scan finished")
+            }
+        }
+    }
+
+    private fun record(issues: List<StorageIssue>) {
+        issues.forEach { errors.put("scan:${it.path}", "Folder could not be read") }
+        Jobs.publishFailures(errors)
+    }
+
+    fun cancelScan() {
+        scanJob?.cancel()
+        _state.update { it.copy(scanning = false) }
+    }
+
     /** Runs on every resume: permissions and installed apps can change while we are away. */
     fun refresh() {
         val access = fileRepo.hasAllFilesAccess()
@@ -74,6 +177,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(stats = appRepo.deviceStats(), usageAccess = appRepo.hasUsageAccess(), filesAccess = access)
         }
         loadApps()
+        measureCache()
         if (newlyGranted) scan()
     }
 
@@ -94,9 +198,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scanJob?.cancel()
         hashJob?.cancel()
         scanJob = viewModelScope.launch {
-            _state.update { it.copy(scanning = true, duplicates = null, hashing = null, selected = emptySet()) }
+            _state.update {
+                it.copy(scanning = true, scanned = 0, duplicates = null, hashing = null, selected = emptySet())
+            }
             attempt("Scan failed") {
-                val files = fileRepo.scan(_state.value.ignored)
+                val issues = ArrayList<StorageIssue>()
+                val files = fileRepo.scan(_state.value.ignored, issues = issues) { count ->
+                    _state.update { it.copy(scanned = count) }
+                }
+                errors.remove(errors.list().map { it.id }.filter { it.startsWith("scan:") })
+                record(issues)
                 _state.update { it.copy(files = files, stats = appRepo.deviceStats()) }
             }
             _state.update { it.copy(scanning = false) }

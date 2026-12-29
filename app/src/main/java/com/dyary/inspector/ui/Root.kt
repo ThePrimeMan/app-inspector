@@ -1,5 +1,10 @@
 package com.dyary.inspector.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -42,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -56,6 +62,18 @@ fun InspectorRoot(viewModel: MainViewModel) {
     val snackbar = remember { SnackbarHostState() }
     val haptics = LocalHapticFeedback.current
     val tabState = rememberSaveableStateHolder()
+    val job by viewModel.jobs.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    // Asked when first needed; extraction runs either way.
+    LaunchedEffect(job.running) {
+        if (job.running && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.messages.collect {
@@ -81,7 +99,8 @@ fun InspectorRoot(viewModel: MainViewModel) {
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Dashboard(state, viewModel::cycleTheme)
+                Dashboard(state, viewModel::cycleTheme, { viewModel.purgeCache() }, !job.running)
+                JobCard(job, viewModel::cancelExtraction, viewModel::retryFailed, viewModel::clearFailures)
                 if (state.exporting) LinearProgressIndicator(Modifier.fillMaxWidth())
                 AnimatedContent(
                     targetState = tab,
@@ -99,12 +118,13 @@ fun InspectorRoot(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun Dashboard(state: UiState, onTheme: () -> Unit) {
+private fun Dashboard(state: UiState, onTheme: () -> Unit, onPurge: () -> Unit, canPurge: Boolean) {
     val stats = state.stats
     InfoCard {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Device", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = onPurge, enabled = canPurge) { Text("Purge · ${formatBytes(state.cacheBytes)}") }
                 TextButton(onClick = onTheme) { Text("Theme: ${state.theme.label}") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {

@@ -9,7 +9,7 @@ import java.util.Locale
 enum class SortMode(val label: String) { SIZE("Size"), NEWEST("Newest"), OLDEST("Oldest"), NAME("Name") }
 
 enum class Category(val label: String, val extensions: Set<String>) {
-    APKS("APKs", setOf("apk", "xapk", "apks", "obb")),
+    APKS("APKs", setOf("apk", "xapk", "apks", "apkm", "obb")),
     DOCS("Docs", setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx")),
     TEXT("TXT & Logs", setOf("txt", "md", "csv", "json", "log", "xml")),
     ARCHIVES("Archives", setOf("zip", "rar", "7z", "tar", "gz")),
@@ -101,6 +101,7 @@ fun findDuplicates(
     files: List<Pair<String, Long>>,
     onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     checkCancelled: () -> Unit = {},
+    hasher: (File, Long, () -> Unit) -> String = { file, limit, check -> sha256(file, limit, check) },
 ): List<DuplicateGroup> {
     val head = 64L * 1024
     val candidates = files.filter { it.second > 0 }.distinctBy { it.first }
@@ -110,7 +111,7 @@ fun findDuplicates(
     val result = mutableListOf<DuplicateGroup>()
 
     fun hashOrNull(path: String, limit: Long): String? = try {
-        sha256(File(path), limit, checkCancelled)
+        hasher(File(path), limit, checkCancelled)
     } catch (e: java.io.IOException) {
         null
     }

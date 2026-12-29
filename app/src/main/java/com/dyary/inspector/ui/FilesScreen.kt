@@ -55,12 +55,15 @@ import com.dyary.inspector.UiState
 import com.dyary.inspector.core.Category
 import com.dyary.inspector.core.SortMode
 import com.dyary.inspector.core.formatBytes
+import com.dyary.inspector.core.isZip
 import com.dyary.inspector.core.isInside
 import com.dyary.inspector.core.sortedBy
 import com.dyary.inspector.data.FileEntry
 import com.dyary.inspector.data.SignatureReport
 import com.dyary.inspector.data.StoragePermission
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Filter keys: a Category name, "group:<name>" or "pin:<path>". */
@@ -169,7 +172,15 @@ fun FilesScreen(state: UiState, viewModel: MainViewModel) {
                 }
             }
             when {
-                state.scanning -> item { ShimmerList() }
+                state.scanning -> item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Scanning… ${state.scanned} files", Modifier.weight(1f))
+                            TextButton(onClick = viewModel::cancelScan) { Text("Cancel") }
+                        }
+                        ShimmerList()
+                    }
+                }
                 state.hashing != null -> item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Comparing files… ${(state.hashing * 100).toInt()}%")
@@ -275,6 +286,11 @@ private fun FileSheet(
         if (file.category == Category.TEXT) value = viewModel.fileRepo.readPreview(file.path)
     }
 
+    // Decided by content, so a renamed bundle such as .apk.1 is still offered.
+    val extractable by produceState(false, file.path) {
+        value = withContext(Dispatchers.IO) { isZip(File(file.path)) }
+    }
+
     fun install() {
         if (!context.packageManager.canRequestPackageInstalls()) {
             viewModel.notify("Allow installs from App Inspector, then tap Install again")
@@ -317,6 +333,16 @@ private fun FileSheet(
                     context.open(Intent.createChooser(send, "Share"), viewModel::notify)
                 }) { Text("Share") }
                 OutlinedButton(onClick = onDelete) { Text("Delete file", color = MaterialTheme.colorScheme.error) }
+            }
+
+            if (extractable) {
+                Button(
+                    onClick = {
+                        viewModel.extract(listOf("file:${file.path}"))
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Extract All") }
             }
 
             if (installable) {

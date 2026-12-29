@@ -15,6 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,6 +35,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -47,6 +49,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -78,6 +84,49 @@ fun mono(style: TextStyle = MaterialTheme.typography.bodySmall): TextStyle =
 
 fun formatDate(time: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(time))
+
+/**
+ * One line that keeps the start and the end of [text], so a long name never wraps mid-word
+ * and its extension stays visible. Screen readers still get the whole text.
+ */
+@Composable
+fun MiddleEllipsisText(text: String, modifier: Modifier = Modifier, style: TextStyle = LocalTextStyle.current) {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+        val width = constraints.maxWidth
+        val shown = remember(text, style, width, measurer) {
+            fun fits(candidate: String) =
+                measurer.measure(candidate, style, softWrap = false, maxLines = 1).size.width <= width
+            // A single line never needs more than this, and measuring very long text is slow.
+            if (text.length <= 300 && fits(text)) text else {
+                var low = 0
+                var high = minOf(text.length - 1, 300)
+                while (low < high) {
+                    val middle = (low + high + 1) / 2
+                    if (fits(shortened(text, middle))) low = middle else high = middle - 1
+                }
+                shortened(text, low)
+            }
+        }
+        Text(
+            shown,
+            Modifier.clearAndSetSemantics { contentDescription = text },
+            style = style,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+        )
+    }
+}
+
+private fun shortened(text: String, keep: Int): String {
+    var head = (keep + 1) / 2
+    var tail = text.length - keep / 2
+    // Never cut a surrogate pair in half.
+    if (head > 0 && text[head - 1].isHighSurrogate()) head--
+    if (tail < text.length && text[tail].isLowSurrogate()) tail++
+    return text.substring(0, head) + "…" + text.substring(tail)
+}
 
 /** The one card style used everywhere: tonal container with a hairline outline. */
 @Composable

@@ -82,7 +82,7 @@ private fun PackageCard(file: PackageFile, state: UiState, viewModel: MainViewMo
     InfoCard {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(file.packageName, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                MiddleEllipsisText(file.packageName, Modifier.weight(1f), MaterialTheme.typography.titleSmall)
                 diffStatus(file, lookup?.installed)?.let { DiffBadge(it) }
             }
             Text("File: ${file.versionName ?: "—"} (${file.versionCode})", style = mono())

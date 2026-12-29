@@ -84,12 +84,15 @@ fun InspectorRoot(viewModel: MainViewModel) {
 
     InspectorTheme(state.theme) {
         CompositionLocalProvider(LocalSnackbar provides snackbar) {
+        val folderState by viewModel.folders.state.collectAsStateWithLifecycle()
+        Box {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
                 PillBar(tab) {
                     if (it != tab) {
                         viewModel.select(emptySet())
+                        viewModel.folders.clearSelection()
                         tab = it
                     }
                 }
@@ -110,10 +113,17 @@ fun InspectorRoot(viewModel: MainViewModel) {
                     label = "tabs",
                 ) { current ->
                     tabState.SaveableStateProvider(current) {
-                        if (current == 0) AppsScreen(state, viewModel) else FilesScreen(state, viewModel)
+                        when (current) {
+                            0 -> AppsScreen(state, viewModel)
+                            1 -> FilesScreen(state, viewModel)
+                            else -> FoldersScreen(state, viewModel)
+                        }
                     }
                 }
             }
+        }
+        // Over everything, so the editor has the whole screen.
+        folderState.editor?.let { TextEditorScreen(it, viewModel.folders) }
         }
         }
     }
@@ -173,6 +183,7 @@ private fun PillBar(selected: Int, onSelect: (Int) -> Unit) {
                 // Each view has its own accent so the two kinds of removal never look alike.
                 PillItem("Apps", Icons.Default.Home, selected == 0, MaterialTheme.colorScheme.primaryContainer) { onSelect(0) }
                 PillItem("Files", Icons.AutoMirrored.Filled.List, selected == 1, MaterialTheme.colorScheme.tertiaryContainer) { onSelect(1) }
+                PillItem("Folders", FolderIcon, selected == 2, MaterialTheme.colorScheme.secondaryContainer) { onSelect(2) }
             }
         }
     }
@@ -183,12 +194,12 @@ private fun PillItem(label: String, icon: ImageVector, selected: Boolean, accent
     val color by animateColorAsState(if (selected) accent else Color.Transparent, label = "pill")
     Surface(onClick = onClick, shape = CircleShape, color = color) {
         Row(
-            Modifier.padding(horizontal = 28.dp, vertical = 10.dp),
+            Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(icon, null)
-            Text(label, style = MaterialTheme.typography.labelLarge)
+            Text(label, maxLines = 1, style = MaterialTheme.typography.labelLarge)
         }
     }
 }

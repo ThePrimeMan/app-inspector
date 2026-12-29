@@ -79,6 +79,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
 
+    /** The Folders tab. */
+    val folders = FolderController(application, viewModelScope, fileRepo.policy, ::notify, ::onStorageChanged)
+
     private var appsJob: Job? = null
     private var scanJob: Job? = null
     private var hashJob: Job? = null
@@ -98,6 +101,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         getApplication<Application>().unregisterReceiver(packageReceiver)
+    }
+
+    /** The Folders tab changed shared storage: saved folders follow renames, and the file list is re-read. */
+    private fun onStorageChanged(relocated: List<Pair<String, String>>) {
+        fun moved(path: String): String {
+            val match = relocated.firstOrNull { (old, _) -> path == old || path.startsWith("$old/") }
+            return if (match == null) path else match.second + path.removePrefix(match.first)
+        }
+        val pinned = _state.value.pinned.map(::moved).toSet()
+        if (pinned != _state.value.pinned) setPinned(pinned)
+        val ignored = _state.value.ignored.map(::moved).toSet()
+        if (ignored != _state.value.ignored) {
+            prefs.ignoredFolders = ignored
+            _state.update { it.copy(ignored = ignored) }
+        }
+        scan()
     }
 
     private fun onPackageChanged(packageName: String) {

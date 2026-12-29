@@ -147,12 +147,12 @@ private fun AppRow(app: AppEntry, viewModel: MainViewModel, onClick: () -> Unit)
         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AppIcon(app.packageName, viewModel)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(app.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleSmall)
                     Text(formatBytes(app.totalBytes), style = mono())
                 }
-                Text(app.packageName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = mono())
+                MiddleEllipsisText(app.packageName, Modifier.fillMaxWidth(), mono())
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Chip(app.versionName.take(20))
                     Chip(app.abi, emphasis = app.abi == "32-bit")

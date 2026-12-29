@@ -11,6 +11,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,7 +48,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.dyary.inspector.MainViewModel
@@ -242,7 +243,7 @@ fun FilesScreen(state: UiState, viewModel: MainViewModel) {
     if (showSettings) FolderSettingsSheet(state, viewModel) { showSettings = false }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun FileRow(
     file: FileEntry,
@@ -259,13 +260,15 @@ private fun FileRow(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (selected) Icon(Icons.Default.CheckCircle, "Selected")
-                Text(file.name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleSmall)
-                Chip(file.extension.uppercase().ifEmpty { "FILE" })
+                MiddleEllipsisText(file.name, Modifier.weight(1f), MaterialTheme.typography.titleSmall)
             }
-            Text(File(file.path).parent.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = mono())
+            MiddleEllipsisText(File(file.path).parent.orEmpty(), Modifier.fillMaxWidth(), mono())
             Text("${formatBytes(file.size)} · ${formatDate(file.modified)}", style = mono())
-            status?.let { DiffBadge(it) }
+            // Badges get their own line, so they never squeeze the name.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Chip(file.extension.uppercase().take(12).ifEmpty { "FILE" })
+                status?.let { DiffBadge(it) }
+            }
         }
     }
 }

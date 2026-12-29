@@ -5,10 +5,12 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.dyary.inspector.core.ErrorQueue
 import com.dyary.inspector.core.Failure
+import com.dyary.inspector.core.RecordLog
 import com.dyary.inspector.core.ScanCache
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
 import java.io.File
 
 data class JobState(
@@ -41,6 +43,28 @@ object Jobs {
             publishFailures(it)
         }
 
+    /** Held while an inspection uses staging, so a purge cannot pull files away. */
+    val stagingLock = Mutex()
+
+    private var timingLog: RecordLog? = null
+    private var skippedLog: RecordLog? = null
+
+    /** Rows: time, operation, milliseconds, detail. */
+    @Synchronized
+    fun timings(context: Context): RecordLog =
+        timingLog ?: RecordLog(File(context.applicationContext.filesDir, "timings.tsv"), 100).also { timingLog = it }
+
+    /** Rows from the last full file scan: reason, path, detail. */
+    @Synchronized
+    fun skipped(context: Context): RecordLog =
+        skippedLog ?: RecordLog(File(context.applicationContext.filesDir, "skipped.tsv"), 2000).also { skippedLog = it }
+
+    fun recordTiming(context: Context, operation: String, startedNanos: Long, detail: String) {
+        val millis = (System.nanoTime() - startedNanos) / 1_000_000
+        val time = java.time.Instant.now().toString()
+        timings(context).add(time, operation, millis.toString(), detail)
+    }
+
     fun publishFailures(queue: ErrorQueue) = update { it.copy(failures = queue.list()) }
 
     fun update(change: (JobState) -> JobState) = mutable.update(change)
@@ -71,8 +95,12 @@ object Jobs {
 
     /** Empties the app's own cache folder. Refused while a job is using it. */
     fun purge(context: Context): Boolean {
-        if (state.value.running) return false
-        context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        if (state.value.running || !stagingLock.tryLock()) return false
+        try {
+            context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        } finally {
+            stagingLock.unlock()
+        }
         return true
     }
 }

@@ -30,14 +30,53 @@ fun startsWithZipMagic(input: InputStream): Boolean {
 }
 
 private const val MAX_MANIFEST_BYTES = 8 * 1024 * 1024
-private const val ATTR_VERSION_CODE = 0x0101021b
-private const val ATTR_VERSION_NAME = 0x0101021c
-private const val ATTR_VERSION_CODE_MAJOR = 0x01010576
+private const val MAX_ELEMENTS = 100_000
+private const val MAX_DEPTH = 64
 
-/** Null when the archive has no AndroidManifest.xml, so it is not an APK. */
-fun readApkManifest(apk: File): ManifestInfo? = ZipFile(apk).use { zip ->
+/** Attribute names by framework resource id, which survives when the name strings are stripped. */
+private val KNOWN_ATTRIBUTES = mapOf(
+    0x01010003 to "name", 0x01010006 to "permission", 0x01010007 to "readPermission",
+    0x01010008 to "writePermission", 0x0101000e to "enabled", 0x0101000f to "debuggable",
+    0x01010010 to "exported", 0x01010018 to "authorities", 0x01010026 to "mimeType",
+    0x01010027 to "scheme", 0x01010028 to "host", 0x01010029 to "port", 0x0101002a to "path",
+    0x0101002b to "pathPrefix", 0x0101002c to "pathPattern", 0x01010202 to "targetActivity",
+    0x0101020c to "minSdkVersion", 0x0101021b to "versionCode", 0x0101021c to "versionName",
+    0x01010270 to "targetSdkVersion", 0x01010271 to "maxSdkVersion", 0x010104ee to "autoVerify",
+    0x0101055b to "isFeatureSplit", 0x01010576 to "versionCodeMajor", 0x01010591 to "isSplitRequired",
+)
+
+/** An attribute as stored: [text] for strings, [number] for integers, booleans and references. */
+data class XmlValue(val text: String?, val number: Long?, val type: Int) {
+    val isReference: Boolean get() = type == 0x01 || type == 0x02
+
+    /** Text, number, boolean or "@0x7f…" for a resource, which is not looked up. */
+    fun show(): String = when {
+        text != null -> text
+        type == 0x12 -> (number != 0L).toString()
+        isReference -> "@0x%08x".format(number)
+        else -> number?.toString().orEmpty()
+    }
+}
+
+class XmlNode(val name: String, val attributes: Map<String, XmlValue>) {
+    val children = ArrayList<XmlNode>()
+
+    fun string(key: String): String? = attributes[key]?.show()
+
+    /** Null when absent or a resource reference. */
+    fun boolean(key: String): Boolean? = attributes[key]?.takeIf { !it.isReference }?.let {
+        if (it.text != null) it.text.toBooleanStrictOrNull() else it.number != 0L
+    }
+
+    fun long(key: String): Long? = attributes[key]?.takeIf { !it.isReference }?.let { it.number ?: it.text?.toLongOrNull() }
+
+    fun all(tag: String): List<XmlNode> = children.filter { it.name == tag }
+}
+
+/** The raw AndroidManifest.xml of an APK, or null when the archive has none. */
+fun readManifestBytes(apk: File): ByteArray? = ZipFile(apk).use { zip ->
     val entry = zip.getEntry("AndroidManifest.xml") ?: return null
-    val bytes = zip.getInputStream(entry).use { input ->
+    zip.getInputStream(entry).use { input ->
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         while (true) {
@@ -48,11 +87,28 @@ fun readApkManifest(apk: File): ManifestInfo? = ZipFile(apk).use { zip ->
         }
         out.toByteArray()
     }
-    parseManifest(bytes)
 }
 
-/** Reads Android's binary XML up to the first element. Throws [IOException] on damaged data. */
-fun parseManifest(bytes: ByteArray): ManifestInfo = try {
+/** Null when the archive has no AndroidManifest.xml, so it is not an APK. */
+fun readApkManifest(apk: File): ManifestInfo? = readManifestBytes(apk)?.let(::parseManifest)
+
+/** Reads only the root element. Throws [IOException] on damaged data. */
+fun parseManifest(bytes: ByteArray): ManifestInfo = manifestInfo(parseBinaryXml(bytes, rootOnly = true))
+
+fun manifestInfo(root: XmlNode): ManifestInfo {
+    if (root.name != "manifest") throw IOException("Unexpected root element")
+    val minor = root.long("versionCode") ?: 0L
+    val major = root.long("versionCodeMajor") ?: 0L
+    return ManifestInfo(
+        root.string("package") ?: throw IOException("Manifest has no package name"),
+        (major shl 32) or (minor and 0xFFFFFFFFL),
+        root.string("versionName"),
+        root.string("split")?.takeIf { it.isNotEmpty() },
+    )
+}
+
+/** Decodes Android's binary XML into a tree. Throws [IOException] on damaged data. */
+fun parseBinaryXml(bytes: ByteArray, rootOnly: Boolean = false): XmlNode = try {
     val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
     fun u16(at: Int) = data.getShort(at).toInt() and 0xFFFF
     fun int(at: Int) = data.getInt(at)
@@ -61,9 +117,11 @@ fun parseManifest(bytes: ByteArray): ManifestInfo = try {
     var offset = u16(2)
     var strings = emptyList<String>()
     var resourceIds = IntArray(0)
-    var result: ManifestInfo? = null
+    var root: XmlNode? = null
+    val open = ArrayList<XmlNode>()
+    var elements = 0
 
-    while (result == null && offset + 8 <= bytes.size) {
+    while (offset >= 0 && offset + 8 <= bytes.size) {
         val type = u16(offset)
         val header = u16(offset + 2)
         val size = int(offset + 4)
@@ -73,43 +131,33 @@ fun parseManifest(bytes: ByteArray): ManifestInfo = try {
             0x0180 -> resourceIds = IntArray((size - header) / 4) { int(offset + header + it * 4) }
             0x0102 -> {
                 val body = offset + header
-                if (strings.getOrNull(int(body + 4)) != "manifest") throw IOException("Unexpected root element")
                 val start = body + u16(body + 8)
                 val step = u16(body + 10)
-                var packageName: String? = null
-                var versionName: String? = null
-                var split: String? = null
-                var minor = 0L
-                var major = 0L
-                for (i in 0 until u16(body + 12)) {
+                val count = u16(body + 12)
+                if (count > 0 && (step < 20 || start + count.toLong() * step > offset + size)) {
+                    throw IOException("Damaged attributes")
+                }
+                val attributes = LinkedHashMap<String, XmlValue>()
+                for (i in 0 until count) {
                     val at = start + i * step
                     val nameIndex = int(at + 4)
+                    val key = KNOWN_ATTRIBUTES[resourceIds.getOrNull(nameIndex)] ?: strings.getOrNull(nameIndex) ?: continue
                     val dataType = data.get(at + 15).toInt() and 0xFF
                     val value = int(at + 16)
                     val text = if (dataType == 0x03) strings.getOrNull(value) else strings.getOrNull(int(at + 8))
-                    val id = resourceIds.getOrNull(nameIndex) ?: 0
-                    val name = strings.getOrNull(nameIndex)
-                    val number = if (dataType == 0x10 || dataType == 0x11) value.toLong() and 0xFFFFFFFFL
-                    else text?.toLongOrNull() ?: 0L
-                    when {
-                        id == ATTR_VERSION_CODE || name == "versionCode" -> minor = number
-                        id == ATTR_VERSION_CODE_MAJOR || name == "versionCodeMajor" -> major = number
-                        id == ATTR_VERSION_NAME || name == "versionName" -> versionName = text
-                        name == "package" -> packageName = text
-                        name == "split" -> split = text?.takeIf { it.isNotEmpty() }
-                    }
+                    attributes[key] = XmlValue(text, if (dataType == 0x03) null else value.toLong() and 0xFFFFFFFFL, dataType)
                 }
-                result = ManifestInfo(
-                    packageName ?: throw IOException("Manifest has no package name"),
-                    (major shl 32) or minor,
-                    versionName,
-                    split,
-                )
+                val node = XmlNode(strings.getOrNull(int(body + 4)).orEmpty(), attributes)
+                if (++elements > MAX_ELEMENTS || open.size >= MAX_DEPTH) throw IOException("Manifest is too complex")
+                if (root == null) root = node else open.lastOrNull()?.children?.add(node)
+                if (rootOnly) break
+                open.add(node)
             }
+            0x0103 -> open.removeLastOrNull()
         }
         offset += size
     }
-    result ?: throw IOException("Manifest has no root element")
+    root ?: throw IOException("Manifest has no root element")
 } catch (e: IndexOutOfBoundsException) {
     throw IOException("Damaged manifest", e)
 }

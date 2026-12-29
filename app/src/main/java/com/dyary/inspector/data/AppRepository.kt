@@ -17,6 +17,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.LruCache
 import androidx.core.graphics.drawable.toBitmap
+import com.dyary.inspector.core.InstalledIdentity
 import com.dyary.inspector.core.ScanCache
 import com.dyary.inspector.core.csv
 import com.dyary.inspector.core.sha256
@@ -165,73 +166,18 @@ class AppRepository(private val context: Context, private val cache: ScanCache) 
         return signatures?.map { fingerprint(it.toByteArray()) }.orEmpty()
     }
 
-    /** Current signer plus any earlier keys from APK Signature Scheme v3 rotation. */
-    private fun lineage(info: PackageInfo): Set<String> {
-        val signing = info.signingInfo
-        val history = if (signing != null && !signing.hasMultipleSigners()) {
-            signing.signingCertificateHistory?.map { fingerprint(it.toByteArray()) }.orEmpty()
-        } else emptyList()
-        return (history + currentSigners(info)).toSet()
+    /** Null when the package is not installed. */
+    fun installedIdentity(packageName: String): InstalledIdentity? = try {
+        val info = pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        InstalledIdentity(info.longVersionCode, info.versionName, currentSigners(info).toSet())
+    } catch (e: PackageManager.NameNotFoundException) {
+        null
     }
 
-    suspend fun compareSignature(file: File): SignatureReport = withContext(Dispatchers.IO) {
-        var temp: File? = null
-        try {
-            val apk = if (file.extension.lowercase() == "apk") file else extractBaseApk(file).also { temp = it }
-            val flags = PackageManager.GET_SIGNING_CERTIFICATES
-            var archive = apk?.let { pm.getPackageArchiveInfo(it.path, flags) }
-            if (archive != null && currentSigners(archive).isEmpty()) {
-                // Some Android builds leave signingInfo empty for files that are not installed.
-                archive = pm.getPackageArchiveInfo(apk!!.path, flags or PackageManager.GET_SIGNATURES)
-            }
-            if (archive == null) {
-                return@withContext SignatureReport("Cannot read this package", listOf(file.name), true)
-            }
-            val fileSigners = currentSigners(archive)
-            val lines = mutableListOf(
-                "Package: ${archive.packageName}",
-                "File version: ${archive.versionName} (${archive.longVersionCode})",
-                "File SHA-256:\n${fileSigners.joinToString("\n").ifEmpty { "not readable" }}",
-            )
-            val installed = try {
-                pm.getPackageInfo(archive.packageName, flags)
-            } catch (e: PackageManager.NameNotFoundException) {
-                null
-            }
-            if (installed == null) {
-                return@withContext SignatureReport("Not installed, nothing to clash with", lines, false)
-            }
-            val installedSigners = currentSigners(installed)
-            lines += "Installed version: ${installed.versionName} (${installed.longVersionCode})"
-            lines += "Installed SHA-256:\n${installedSigners.joinToString("\n")}"
-            if (fileSigners.isEmpty()) {
-                return@withContext SignatureReport("Could not read the file's signature", lines, true)
-            }
-            val same = fileSigners.toSet() == installedSigners.toSet()
-            val rotated = installedSigners.size == 1 && installedSigners.first() in lineage(archive)
-            val older = archive.longVersionCode < installed.longVersionCode
-            val title = when {
-                !same && !rotated -> "Signature mismatch: it will not install over the installed app"
-                older -> "Signature OK, but this is an older version (downgrade is blocked)"
-                else -> "Signature matches"
-            }
-            SignatureReport(title, lines, (!same && !rotated) || older)
-        } catch (e: IOException) {
-            SignatureReport("Cannot read this file", listOf(e.message.orEmpty()), true)
-        } finally {
-            temp?.delete()
-        }
-    }
-
-    /** Pulls the base APK out of an .apks or .xapk bundle into the cache. */
-    private fun extractBaseApk(bundle: File): File? = ZipFile(bundle).use { zip ->
-        val apks = zip.entries().asSequence().filter { it.name.endsWith(".apk") }.toList()
-        val base = apks.firstOrNull { it.name.substringAfterLast('/') == "base.apk" }
-            ?: apks.filterNot { it.name.substringAfterLast('/').startsWith("config.") }.maxByOrNull { it.size }
-            ?: return null
-        File.createTempFile("base", ".apk", context.cacheDir).also { target ->
-            zip.getInputStream(base).use { input -> target.outputStream().use { output -> input.copyTo(output) } }
-        }
+    fun minSdk(packageName: String): Int? = try {
+        pm.getApplicationInfo(packageName, 0).minSdkVersion
+    } catch (e: PackageManager.NameNotFoundException) {
+        null
     }
 
     /** Writes base.apk, or an .apks zip of all splits, into the folder picked by the user. */

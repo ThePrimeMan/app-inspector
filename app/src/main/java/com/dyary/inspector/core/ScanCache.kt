@@ -131,6 +131,24 @@ class ErrorQueue(private val store: File) {
     }
 }
 
+/** A small persisted list of rows, keeping the newest [limit]. Used for scan timings and skipped paths. */
+class RecordLog(private val store: File, private val limit: Int) {
+    @Synchronized
+    fun rows(): List<List<String>> = try {
+        if (store.isFile) store.readLines().map { it.split('\t').map(::unescape) } else emptyList()
+    } catch (e: IOException) {
+        emptyList()
+    }
+
+    @Synchronized
+    fun add(vararg fields: String) = replace(rows() + listOf(fields.toList()))
+
+    @Synchronized
+    fun replace(rows: List<List<String>>) {
+        replaceText(store, buildString { rows.takeLast(limit).forEach { line(*it.toTypedArray()) } })
+    }
+}
+
 private fun StringBuilder.line(vararg fields: String) {
     append(fields.joinToString("\t", transform = ::escape)).append('\n')
 }

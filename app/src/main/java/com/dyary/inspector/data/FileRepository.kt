@@ -32,16 +32,21 @@ class FileRepository(private val context: Context, private val cache: ScanCache)
     ): List<FileEntry> = withContext(Dispatchers.IO) {
         val job = currentCoroutineContext()
         val result = ArrayList<FileEntry>()
+        val all = ArrayList<StorageIssue>()
         policy.walk(
             start = File(start),
             excluded = ignored,
-            onIssue = { if (it.reason == SkipReason.UNREADABLE) issues += it },
+            onIssue = {
+                all += it
+                if (it.reason == SkipReason.UNREADABLE) issues += it
+            },
             checkCancelled = { job.ensureActive() },
         ) { file ->
             result += FileEntry(file.absolutePath, file.name, file.length(), file.lastModified())
             if (result.size % 200 == 0) onProgress(result.size)
         }
         if (start == root) {
+            Jobs.skipped(context).replace(all.map { listOf(it.reason.name, it.path, it.detail) })
             cache.prune()
             cache.save()
         }

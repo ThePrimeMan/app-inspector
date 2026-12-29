@@ -60,6 +60,7 @@ import com.dyary.inspector.data.AppEntry
 import com.dyary.inspector.data.StoragePermission
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
 fun Context.open(intent: Intent, onFailure: (String) -> Unit) {
     try {
@@ -234,6 +235,15 @@ private fun AppSheet(app: AppEntry, state: UiState, viewModel: MainViewModel, on
             Text("Signing certificate SHA-256", style = MaterialTheme.typography.titleSmall)
             val signers = details?.signers
             if (signers == null) Text("Reading…") else signers.forEach { CopyPath(it, viewModel, "Copy") }
+
+            var showContents by remember(app.packageName) { mutableStateOf(false) }
+            TextButton(onClick = { showContents = !showContents }) {
+                Text(if (showContents) "Hide APK details" else "Show manifest and splits")
+            }
+            if (showContents) {
+                val files = remember(app.sourceDir, app.splitDirs) { (listOf(app.sourceDir) + app.splitDirs).map { File(it) } }
+                InspectionSection(files, true, state, viewModel)
+            }
 
             val permissions = details?.permissions.orEmpty()
             TextButton(onClick = { showPermissions = !showPermissions }) {

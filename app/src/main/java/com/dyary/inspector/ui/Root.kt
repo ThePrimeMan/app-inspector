@@ -99,7 +99,9 @@ fun InspectorRoot(viewModel: MainViewModel) {
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Dashboard(state, viewModel::cycleTheme, { viewModel.purgeCache() }, !job.running)
+                Dashboard(state, viewModel::cycleTheme, { viewModel.purgeCache() }, !job.running) {
+                    viewModel.exportDiagnostics()
+                }
                 JobCard(job, viewModel::cancelExtraction, viewModel::retryFailed, viewModel::clearFailures)
                 if (state.exporting) LinearProgressIndicator(Modifier.fillMaxWidth())
                 AnimatedContent(
@@ -118,7 +120,13 @@ fun InspectorRoot(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun Dashboard(state: UiState, onTheme: () -> Unit, onPurge: () -> Unit, canPurge: Boolean) {
+private fun Dashboard(
+    state: UiState,
+    onTheme: () -> Unit,
+    onPurge: () -> Unit,
+    canPurge: Boolean,
+    onDiagnostics: () -> Unit,
+) {
     val stats = state.stats
     InfoCard {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
@@ -137,6 +145,7 @@ private fun Dashboard(state: UiState, onTheme: () -> Unit, onPurge: () -> Unit, 
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            TextButton(onClick = onDiagnostics, enabled = !state.exporting) { Text("Export diagnostics") }
         }
     }
 }

@@ -11,6 +11,15 @@ import java.util.zip.ZipFile
 /** Folders created, plus everything that went wrong. Both can be non-empty at once. */
 data class ExtractResult(val folders: List<File>, val errors: List<String>)
 
+/** One APK found in a source; [file] is only valid while the engine's staging folder exists. */
+class FoundApk(
+    val file: File,
+    val info: ManifestInfo,
+    val abis: List<String>,
+    val source: String,
+    internal val staged: Boolean,
+)
+
 /**
  * Turns APKs and bundles (.apks, .xapk, .apkm, .apk.1, nested .zip) into
  * Export/<packageName>_<versionCode>/ with base.apk, splits/, obb/ and manifest_dump.json.
@@ -23,19 +32,20 @@ class ExtractionEngine(
     private val checkCancelled: () -> Unit = {},
     private val onProgress: (phase: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
     private val usableSpace: (File) -> Long = ::freeSpaceFor,
+    private val deviceSdk: Int = 35,
 ) {
-    private class Apk(val file: File, val info: ManifestInfo, val abis: List<String>, val source: String, val staged: Boolean)
     private class Obb(val file: File, val name: String, val source: String, val staged: Boolean)
-    private class Item(val relative: String, val file: File, val source: String, val staged: Boolean, val apk: Apk?) {
+    private class Item(val relative: String, val file: File, val source: String, val staged: Boolean, val apk: FoundApk?) {
         val size = file.length()
         var hash = ""
     }
 
-    private val apks = ArrayList<Apk>()
+    private val apks = ArrayList<FoundApk>()
     private val obbs = ArrayList<Obb>()
     private val errors = ArrayList<String>()
     private var stagedCount = 0
     private var entryCount = 0
+    private var surveying = false
 
     /**
      * @param sources APK or bundle files; for an installed app, sourceDir plus splitSourceDirs.
@@ -72,6 +82,27 @@ class ExtractionEngine(
         }
     }
 
+    /**
+     * Finds every APK in [sources] without writing to shared storage (OBB files are not unpacked).
+     * [use] runs while nested APKs still exist in staging.
+     */
+    fun <T> survey(sources: List<File>, use: (apks: List<FoundApk>, errors: List<String>) -> T): T {
+        apks.clear(); obbs.clear(); errors.clear(); entryCount = 0
+        surveying = true
+        val work = File(staging, "job-${System.nanoTime()}")
+        try {
+            if (!work.mkdirs()) throw IOException("Cannot create the staging folder")
+            for (source in sources) {
+                checkCancelled()
+                attempt(source.name) { inspect(source, source.path, work, 0, staged = false) }
+            }
+            return use(apks.toList(), errors.toList())
+        } finally {
+            surveying = false
+            work.deleteRecursively()
+        }
+    }
+
     private fun attempt(label: String, block: () -> Unit) {
         try {
             block()
@@ -90,7 +121,7 @@ class ExtractionEngine(
         val info = readApkManifest(file)
         if (info != null) {
             if (!PACKAGE_NAME.matches(info.packageName)) throw IOException("Invalid package name in manifest")
-            apks += Apk(file, info, abisOf(file), source, staged)
+            apks += FoundApk(file, info, abisOf(file), source, staged)
             return
         }
         if (depth >= MAX_DEPTH) throw IOException("Archives are nested more than $MAX_DEPTH deep")
@@ -105,6 +136,7 @@ class ExtractionEngine(
                 attempt(name) {
                     // OBB has no reliable signature of its own, so the name is the only clue.
                     val isObb = name.endsWith(".obb", ignoreCase = true)
+                    if (isObb && surveying) return@attempt
                     if (isObb || zip.getInputStream(entry).use(::startsWithZipMagic)) {
                         val target = unpack(zip, entry, work)
                         if (isObb) obbs += Obb(target, safeName(name), "$source!/${entry.name}", staged = true)
@@ -137,10 +169,10 @@ class ExtractionEngine(
         }
     }
 
-    private fun writePackage(packageName: String, versionCode: Long, group: List<Apk>, obbFiles: List<Obb>): File? {
+    private fun writePackage(packageName: String, versionCode: Long, group: List<FoundApk>, obbFiles: List<Obb>): File? {
         val items = ArrayList<Item>()
         val used = HashMap<String, Item>()
-        fun add(relative: String, file: File, source: String, staged: Boolean, apk: Apk?) {
+        fun add(relative: String, file: File, source: String, staged: Boolean, apk: FoundApk?) {
             val item = Item(relative, file, source, staged, apk)
             item.hash = if (staged) sha256(file, checkCancelled = checkCancelled) else hashSource(file)
             val clash = used[relative.lowercase()]
@@ -162,6 +194,15 @@ class ExtractionEngine(
         val folder = chooseFolder("${packageName}_$versionCode", items)
         val missing = items.filter { !File(folder, it.relative).exists() }
         requireSpace(policy.root, missing.sumOf { it.size })
+
+        // Read now: staged files are deleted as soon as they are copied.
+        val base = group.firstOrNull { it.info.split == null }
+        var manifest: Map<String, Any?>? = null
+        var signers: List<String>? = null
+        if (base != null) {
+            attempt("Manifest of $packageName") { manifest = decodeManifest(base.file).toMap() }
+            attempt("Signature of $packageName") { signers = readApkSigners(base.file, deviceSdk)?.current }
+        }
 
         val total = missing.sumOf { it.size }
         var finished = 0L
@@ -187,7 +228,7 @@ class ExtractionEngine(
             finished += item.size
         }
 
-        val json = dump(packageName, versionCode, group, written, items.size == written.size)
+        val json = dump(packageName, versionCode, group, written, items.size == written.size, signers, manifest)
         attempt("manifest_dump.json") {
             policy.write(File(folder, "manifest_dump.json"), overwrite = true) { it.write(json.toByteArray()) }
         }
@@ -211,7 +252,15 @@ class ExtractionEngine(
         throw IOException("Too many folders named $name")
     }
 
-    private fun dump(packageName: String, versionCode: Long, group: List<Apk>, items: List<Item>, complete: Boolean) =
+    private fun dump(
+        packageName: String,
+        versionCode: Long,
+        group: List<FoundApk>,
+        items: List<Item>,
+        complete: Boolean,
+        signers: List<String>?,
+        manifest: Map<String, Any?>?,
+    ) =
         json(
             mapOf(
                 "packageName" to packageName,
@@ -230,6 +279,8 @@ class ExtractionEngine(
                     )
                 },
                 "errors" to errors.toList(),
+                "signerSha256" to signers,
+                "manifest" to manifest,
             ),
         )
 

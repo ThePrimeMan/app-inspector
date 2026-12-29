@@ -38,7 +38,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,16 +52,15 @@ import androidx.core.content.FileProvider
 import com.dyary.inspector.MainViewModel
 import com.dyary.inspector.UiState
 import com.dyary.inspector.core.Category
+import com.dyary.inspector.core.DiffStatus
 import com.dyary.inspector.core.SortMode
 import com.dyary.inspector.core.formatBytes
 import com.dyary.inspector.core.isZip
 import com.dyary.inspector.core.isInside
 import com.dyary.inspector.core.sortedBy
 import com.dyary.inspector.data.FileEntry
-import com.dyary.inspector.data.SignatureReport
 import com.dyary.inspector.data.StoragePermission
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -205,7 +203,7 @@ fun FilesScreen(state: UiState, viewModel: MainViewModel) {
                         }
                         items(group.paths, key = { it }) { path ->
                             byPath[path]?.let { file ->
-                                FileRow(file, path in state.selected, { row(path) }, { longPress(path) })
+                                FileRow(file, path in state.selected, state, viewModel, { row(path) }, { longPress(path) })
                             }
                         }
                     }
@@ -216,7 +214,7 @@ fun FilesScreen(state: UiState, viewModel: MainViewModel) {
                             style = MaterialTheme.typography.labelMedium)
                     }
                     items(visible, key = { it.path }) { file ->
-                        FileRow(file, file.path in state.selected, { row(file.path) }, { longPress(file.path) })
+                        FileRow(file, file.path in state.selected, state, viewModel, { row(file.path) }, { longPress(file.path) })
                     }
                 }
             }
@@ -246,7 +244,17 @@ fun FilesScreen(state: UiState, viewModel: MainViewModel) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileRow(file: FileEntry, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun FileRow(
+    file: FileEntry,
+    selected: Boolean,
+    state: UiState,
+    viewModel: MainViewModel,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val status by produceState<DiffStatus?>(null, file.path, file.size, file.modified, state.apps) {
+        value = if (file.category == Category.APKS) viewModel.quickStatus(file.path) else null
+    }
     InfoCard(Modifier.clip(CardShape).combinedClickable(onClick = onClick, onLongClick = onLongClick), highlighted = selected) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -257,6 +265,7 @@ private fun FileRow(file: FileEntry, selected: Boolean, onClick: () -> Unit, onL
             }
             Text(File(file.path).parent.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = mono())
             Text("${formatBytes(file.size)} · ${formatDate(file.modified)}", style = mono())
+            status?.let { DiffBadge(it) }
         }
     }
 }
@@ -278,9 +287,6 @@ private fun FileSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var report by remember(file.path) { mutableStateOf<SignatureReport?>(null) }
-    var checking by remember(file.path) { mutableStateOf(false) }
     val installable = file.extension in setOf("apk", "apks", "xapk")
     val preview by produceState<String?>(null, file.path) {
         if (file.category == Category.TEXT) value = viewModel.fileRepo.readPreview(file.path)
@@ -289,6 +295,11 @@ private fun FileSheet(
     // Decided by content, so a renamed bundle such as .apk.1 is still offered.
     val extractable by produceState(false, file.path) {
         value = withContext(Dispatchers.IO) { isZip(File(file.path)) }
+    }
+
+    // Null until known. A single APK is inspected at once, a bundle on request.
+    val singleApk by produceState<Boolean?>(null, file.path) {
+        value = viewModel.inspector.isSingleApk(File(file.path))
     }
 
     fun install() {
@@ -347,26 +358,10 @@ private fun FileSheet(
 
             if (installable) {
                 if (state.exporting) Text("Preparing install…")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = ::install, enabled = !state.exporting) { Text("Install") }
-                    OutlinedButton(enabled = !checking, onClick = {
-                        scope.launch {
-                            checking = true
-                            report = viewModel.appRepo.compareSignature(File(file.path))
-                            checking = false
-                        }
-                    }) { Text(if (checking) "Checking…" else "Compare signature") }
-                }
-                report?.let {
-                    InfoCard(highlighted = !it.isProblem) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(it.title, style = MaterialTheme.typography.titleSmall,
-                                color = if (it.isProblem) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSecondaryContainer)
-                            it.lines.forEach { line -> Text(line, style = mono()) }
-                        }
-                    }
-                }
+                Button(onClick = ::install, enabled = !state.exporting) { Text("Install") }
+            }
+            if (extractable) {
+                singleApk?.let { InspectionSection(remember(file.path) { listOf(File(file.path)) }, it, state, viewModel) }
             }
             if (file.category == Category.TEXT) {
                 InfoCard { Text(preview ?: "Reading…", Modifier.padding(12.dp), style = mono()) }

@@ -4,15 +4,19 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dyary.inspector.core.DiffStatus
 import com.dyary.inspector.core.DuplicateGroup
 import com.dyary.inspector.core.StorageIssue
+import com.dyary.inspector.core.diffStatus
 import com.dyary.inspector.data.AppEntry
 import com.dyary.inspector.data.AppRepository
 import com.dyary.inspector.data.BundleInstaller
 import com.dyary.inspector.data.CustomGroup
 import com.dyary.inspector.data.DeviceStats
+import com.dyary.inspector.data.Diagnostics
 import com.dyary.inspector.data.FileEntry
 import com.dyary.inspector.data.FileRepository
+import com.dyary.inspector.data.Inspector
 import com.dyary.inspector.data.Jobs
 import com.dyary.inspector.data.PackageEvents
 import com.dyary.inspector.data.Prefs
@@ -57,6 +61,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val appRepo = AppRepository(application, cache)
     val fileRepo = FileRepository(application, cache)
     val jobs = Jobs.state
+    val inspector = Inspector(application, fileRepo.policy)
+    private val diagnostics = Diagnostics(application, appRepo, fileRepo.policy)
     private val prefs = Prefs(application)
 
     private val _state = MutableStateFlow(
@@ -164,6 +170,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         Jobs.publishFailures(errors)
     }
 
+    fun exportDiagnostics() = busy("Diagnostics failed") { "Saved ${diagnostics.export()}" }
+
+    /** Badge for a single APK in the file list; null for bundles and for apps that are not installed. */
+    suspend fun quickStatus(path: String): DiffStatus? {
+        val file = File(path)
+        if (!inspector.isSingleApk(file)) return null
+        val found = inspector.inspect(listOf(file)).packages.singleOrNull() ?: return null
+        return withContext(Dispatchers.IO) { diffStatus(found, appRepo.installedIdentity(found.packageName)) }
+    }
+
     fun cancelScan() {
         scanJob?.cancel()
         _state.update { it.copy(scanning = false) }
@@ -186,7 +202,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appsJob = viewModelScope.launch {
             _state.update { it.copy(loadingApps = it.apps.isEmpty()) }
             attempt("Could not list apps") {
+                val started = System.nanoTime()
                 val apps = appRepo.loadApps()
+                withContext(Dispatchers.IO) {
+                    Jobs.recordTiming(getApplication(), "app list", started, "${apps.size} packages")
+                }
                 _state.update { it.copy(apps = apps) }
             }
             _state.update { it.copy(loadingApps = false) }
@@ -203,8 +223,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             attempt("Scan failed") {
                 val issues = ArrayList<StorageIssue>()
+                val started = System.nanoTime()
                 val files = fileRepo.scan(_state.value.ignored, issues = issues) { count ->
                     _state.update { it.copy(scanned = count) }
+                }
+                withContext(Dispatchers.IO) {
+                    Jobs.recordTiming(getApplication(), "file scan", started, "${files.size} files")
                 }
                 errors.remove(errors.list().map { it.id }.filter { it.startsWith("scan:") })
                 record(issues)
@@ -219,8 +243,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hashJob = viewModelScope.launch {
             _state.update { it.copy(hashing = 0f, duplicates = null, selected = emptySet()) }
             attempt("Duplicate search failed") {
+                val started = System.nanoTime()
                 val groups = fileRepo.duplicates(_state.value.files) { done, total ->
                     _state.update { it.copy(hashing = done / total.toFloat()) }
+                }
+                withContext(Dispatchers.IO) {
+                    Jobs.recordTiming(getApplication(), "duplicate search", started, "${groups.size} groups")
                 }
                 _state.update { it.copy(duplicates = groups) }
             }

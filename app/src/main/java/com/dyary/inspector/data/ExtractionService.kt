@@ -6,6 +6,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.Environment
 import android.os.IBinder
 import android.os.SystemClock
@@ -92,7 +93,12 @@ class ExtractionService : Service() {
                 it.copy(running = true, label = label, phase = "Reading", fraction = null,
                     queued = queue.size, summary = null)
             }
-            val result = withContext(Dispatchers.IO) { run(id, label) }
+            val result = withContext(Dispatchers.IO) {
+                val started = System.nanoTime()
+                run(id, label).also {
+                    Jobs.recordTiming(this@ExtractionService, "extraction", started, "$label, ${it.errors.size} error(s)")
+                }
+            }
             folders += result.folders.size
             if (result.errors.isEmpty()) {
                 errors.remove(listOf(id))
@@ -120,6 +126,7 @@ class ExtractionService : Service() {
                 staging = Jobs.staging(this),
                 hashSource = { cache.hash(it) { job.ensureActive() } },
                 checkCancelled = { job.ensureActive() },
+                deviceSdk = Build.VERSION.SDK_INT,
                 onProgress = { phase, done, total ->
                     val now = SystemClock.elapsedRealtime()
                     if (job.isActive && (now - shown > 200 || done == total)) {

@@ -36,5 +36,3 @@ data class CustomGroup(val name: String, val extensions: Set<String>)
 data class DeviceStats(val ramTotal: Long, val ramAvailable: Long, val diskTotal: Long, val diskFree: Long)
 
 enum class ThemeMode(val label: String) { AMOLED("AMOLED"), DARK("Dark"), LIGHT("Light") }
-
-data class SignatureReport(val title: String, val lines: List<String>, val isProblem: Boolean)

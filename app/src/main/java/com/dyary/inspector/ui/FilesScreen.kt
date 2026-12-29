@@ -59,6 +59,7 @@ import com.dyary.inspector.core.isInside
 import com.dyary.inspector.core.sortedBy
 import com.dyary.inspector.data.FileEntry
 import com.dyary.inspector.data.SignatureReport
+import com.dyary.inspector.data.StoragePermission
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -135,11 +136,9 @@ fun FilesScreen(state: UiState, viewModel: MainViewModel) {
                         "Files needs \"All files access\" to scan shared storage.",
                         "Grant access",
                     ) {
-                        context.open(
-                            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                Uri.parse("package:${context.packageName}")),
-                            viewModel::notify,
-                        )
+                        if (!StoragePermission.request(context)) {
+                            viewModel.notify("Could not open the All files access screen")
+                        }
                     }
                 }
                 return@LazyColumn

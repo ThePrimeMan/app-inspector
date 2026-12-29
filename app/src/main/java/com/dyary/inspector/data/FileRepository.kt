@@ -4,38 +4,35 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import android.os.Environment
 import com.dyary.inspector.core.DuplicateGroup
+import com.dyary.inspector.core.StorageIssue
+import com.dyary.inspector.core.StoragePolicy
 import com.dyary.inspector.core.findDuplicates
-import com.dyary.inspector.core.isInside
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.nio.file.Files
 
 class FileRepository(private val context: Context) {
     val root: String = Environment.getExternalStorageDirectory().absolutePath
 
-    fun hasAllFilesAccess(): Boolean = Environment.isExternalStorageManager()
+    val policy = StoragePolicy(File(root))
+
+    /** Folders the last finished scan could not or would not open. Non-fatal. */
+    @Volatile
+    var scanIssues: List<StorageIssue> = emptyList()
+        private set
+
+    fun hasAllFilesAccess(): Boolean = StoragePermission.isGranted()
 
     suspend fun scan(ignored: Set<String>): List<FileEntry> = withContext(Dispatchers.IO) {
-        val skip = ignored + "$root/Android/data" + "$root/Android/obb"
+        val job = currentCoroutineContext()
+        val issues = ArrayList<StorageIssue>()
         val result = ArrayList<FileEntry>()
-        val pending = ArrayDeque<File>()
-        pending.add(File(root))
-        while (pending.isNotEmpty()) {
-            currentCoroutineContext().ensureActive()
-            // listFiles() returns null for folders we are not allowed to open.
-            val children = pending.removeLast().listFiles() ?: continue
-            for (child in children) {
-                if (Files.isSymbolicLink(child.toPath())) continue
-                if (child.isDirectory) {
-                    if (skip.none { isInside(child.absolutePath, it) }) pending.add(child)
-                } else {
-                    result += FileEntry(child.absolutePath, child.name, child.length(), child.lastModified())
-                }
-            }
+        policy.walk(excluded = ignored, onIssue = { issues += it }, checkCancelled = { job.ensureActive() }) { file ->
+            result += FileEntry(file.absolutePath, file.name, file.length(), file.lastModified())
         }
+        scanIssues = issues
         result
     }
 
